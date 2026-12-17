@@ -30,6 +30,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import type { SwarmResultItem } from './shared/protocol.ts'
 import { join } from 'node:path'
 import { matchesSearch } from './shared/feed.ts'
 import { addressesMember } from './shared/mentions.ts'
@@ -109,6 +111,9 @@ export type SwarmMemberRecord = Omit<SwarmMember, 'unread'>
 
 /** Contents of `meta.json`. `rootCwd` stays on disk only; never sent to the browser. */
 export interface SwarmMetaFile {
+  finalReview?: string
+  /** Board posts that were also the author's final answer, stored only once. */
+  resultPostSeqs?: number[]
   delegation?: { avoidModel: string; replacement: SwarmModelRoute }
   version: 1
   protocol: number
@@ -587,6 +592,8 @@ function parseMeta(raw: unknown, location: SwarmLocation): SwarmMetaFile | undef
     sessionId: location.rootSessionId,
   }
   const meta: SwarmMetaFile = {
+    ...(typeof raw.finalReview === 'string' ? { finalReview: raw.finalReview } : {}),
+    ...(Array.isArray(raw.resultPostSeqs) ? { resultPostSeqs: raw.resultPostSeqs.filter(Number.isSafeInteger) } : {}),
     version: 1,
     protocol: SWARM_PROTOCOL_VERSION,
     swarmId: location.swarmId,
@@ -876,6 +883,46 @@ export class SwarmStore {
     })
   }
 
+  private readonly resultRows = new Map<string, Promise<SwarmResultItem | undefined>>()
+
+  /** Child index rows retain older teams even after their root starts another task. */
+  resultLocations(): Map<string, SwarmLocation> {
+    const locations = new Map<string, SwarmLocation>()
+    for (const row of Object.values(this.ensureIndexSync().sessions)) locations.set(row.swarmId, row)
+    return locations
+  }
+
+  isSwarmChild(id: string): boolean {
+    const row = this.ensureIndexSync().sessions[id]
+    return !!row && row.memberId !== COORDINATOR_NAME && row.rootSessionId !== id
+  }
+
+  /** Autocomplete needs only metadata, never the message logs. */
+  async listResults(query: string): Promise<SwarmResultItem[]> {
+    const rows = await Promise.all([...this.resultLocations().values()].map(location => {
+      const cached = this.resultRows.get(location.dir)
+      if (cached) return cached
+      const row = this.readResultRow(location)
+      this.resultRows.set(location.dir, row)
+      return row
+    }))
+    const key = query.trim().toLowerCase()
+    return rows.filter((row): row is SwarmResultItem => !!row &&
+      [row.title, row.goal, row.swarmId].some(s => s.toLowerCase().includes(key)))
+      .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 20)
+  }
+
+  private async readResultRow(location: SwarmLocation): Promise<SwarmResultItem | undefined> {
+    try {
+      const dir = this.resolveDir(location)
+      const meta = this.cache.get(dir)?.meta ?? parseMeta(JSON.parse(await readFile(join(dir, META_FILE_NAME), 'utf8')), location)
+      if (meta?.status !== 'completed') return
+      return { swarmId: meta.swarmId, title: meta.title, goal: meta.plan.goal.line, updatedAt: meta.updatedAt }
+    } catch {
+      return undefined
+    }
+  }
+
   /** Record a child session id for a current swarm so the API can resolve it. */
   async bindMemberSession(location: SwarmLocation, memberId: string, sessionId: string): Promise<boolean> {
     return this.serialize(INDEX_LOCK, () => {
@@ -1018,6 +1065,7 @@ export class SwarmStore {
       if (tx.boardLines.length > 0) appendJsonLines(join(absDir, BOARD_FILE_NAME), tx.boardLines)
       writeJsonAtomic(join(absDir, MEMBERS_FILE_NAME), { version: 1, members: state.members })
       writeJsonAtomic(join(absDir, META_FILE_NAME), state.meta)
+      this.resultRows.delete(swarmRelativeDir(state.meta.workspaceKey, state.meta.rootSessionId, state.meta.swarmId))
     }
     if (tx.eventLines.length > 0) {
       try {

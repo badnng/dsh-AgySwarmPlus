@@ -12,6 +12,13 @@
 /** Browser-facing route prefix. */
 export const SWARM_API_PREFIX = '/api/dsh-swarm'
 
+export interface SwarmResultItem {
+  swarmId: string
+  title: string
+  goal: string
+  updatedAt: number
+}
+
 /** Wire protocol version; bump when an incompatible field change ships. */
 export const SWARM_PROTOCOL_VERSION = 1
 

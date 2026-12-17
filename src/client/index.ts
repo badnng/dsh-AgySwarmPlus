@@ -18,6 +18,7 @@ import { createSwarmObservation } from './activity.ts'
 import { SwarmIslandIcon } from './icons.tsx'
 import { en, NS, zh, type SwarmKey, type SwarmT } from './locales.ts'
 import { openMemberConversation, openSwarmTab } from './state.ts'
+import { resultSource, type ResultTriggers } from './results.ts'
 import { SwarmLauncher } from './SwarmLauncher.tsx'
 import { SwarmModeIndicator, type SwarmModeInjected } from './SwarmModeIndicator.tsx'
 import { SWARM_TAB_ID, SWARM_TAB_KIND, type SwarmLauncherInjected, type SwarmTabInjected } from './swarm-tab.ts'
@@ -36,6 +37,10 @@ function SwarmActivityIcon(): ReturnType<typeof SwarmIslandIcon> {
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-agyswarmplus: dictionaries')
   const t = ctx.locale.bind(NS) as unknown as SwarmT
+  ctx.inject(['inputTriggers'], scope => {
+    const triggers = scope.get('inputTriggers') as ResultTriggers
+    scope.effect(() => triggers.registerSource(resultSource(t)), 'dsh-agyswarmplus: result references')
+  })
   const openSwarm = (sessionId: string, params: SwarmOpenParams = {}): boolean => openSwarmTab(ctx, sessionId, params)
 
   // Composer Swarm-mode chip: reflects `/swarm` state from the host and exits
@@ -157,7 +162,7 @@ export function apply(ctx: ClientContext): void {
       key: SWARM_TAB_ID,
       locale: NS,
       inject: (): SwarmTabInjected => ({
-        openMain: (rootSessionId, childSessionId) => openMemberConversation(ctx, rootSessionId, childSessionId),
+        openMain: (parentSessionId, childSessionId) => openMemberConversation(ctx, parentSessionId, childSessionId),
         getLocale: () => ctx.locale.getSnapshot().active,
       }),
     }, SwarmTab)), 'dsh-agyswarmplus: sidebar tab body')

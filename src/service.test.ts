@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveConfig, type ResolvedSwarmConfig } from './config.ts'
+import { preflight, tempReminder } from './resources.ts'
 import {
   SwarmService,
   SwarmToolError,
@@ -205,7 +206,7 @@ interface Harness {
 }
 
 function makeHarness(options: {
-  config?: Partial<{ maxWorkers: number; maxMessageChars: number; devMode: boolean; maxGraphMessages: number }>
+  config?: Partial<ResolvedSwarmConfig>
   host?: FakeHostOptions
   clock?: number
   settings?: { roleRoutes(): Promise<Record<string, { provider: string; model: string; reasoningEffort?: string }>> }
@@ -223,6 +224,8 @@ function makeHarness(options: {
       maxMessageChars: options.config?.maxMessageChars ?? 8000,
       devMode: options.config?.devMode ?? false,
       maxGraphMessages: options.config?.maxGraphMessages ?? 50_000,
+      syncFullAccess: options.config?.syncFullAccess,
+      minFreeMiB: options.config?.minFreeMiB,
     },
     { env: { DSH_PROFILE: 'test' }, cwd, home: root },
   )
@@ -1653,17 +1656,200 @@ describe('swarm_switch_model', () => {
   })
 })
 
+describe('delegated resource policy', () => {
+  async function team(syncFullAccess = false) {
+    const h = makeHarness({ config: { syncFullAccess, minFreeMiB: 0 } })
+    const modes = new Map<string, string>()
+    const root = h.host.root
+    const set = vi.fn((session: { id: string }, mode: string) => modes.set(session.id, mode))
+    h.host.services.sandboxPolicy = {
+      resolve: ({ session }: {session: {id: string}}) => ({ mode: modes.get(session.id) ?? 'workspace-write' }),
+    }
+    h.host.services.permissionPresets = {
+      current: () => modes.get(root.id), resolve: (sandbox: string) => ({ sandbox, approval: 'never' }), set,
+    }
+    await startTwo(h)
+    const children = [...h.host.subagents.children.values()]
+    for (const child of children) Object.assign(child, { session: { id: child.id } })
+    return { h, root, modes, set, child: children[0]! }
+  }
+
+  it('keeps existing scopes by default and stops wider children after the lead tightens permissions', async () => {
+    const { h, root, modes, set, child } = await team()
+    h.service.handlePreset(root, 'danger-full-access')
+    modes.set(root.id, 'danger-full-access')
+    await Promise.resolve()
+    expect(set).not.toHaveBeenCalled()
+    modes.set(root.id, 'read-only')
+    expect(await h.service.resourceGuard(child, 'pwsh', { command: 'make' })).toContain('沙箱')
+    expect(await h.service.resourceGuard(child, 'swarm_post', {})).toBeUndefined()
+    expect(await h.service.resourceGuard({ id: 'unrelated' }, 'pwsh', { command: 'make' })).toBeUndefined()
+  })
+
+  it('syncs only opted-in, matching live children after an explicit root switch', async () => {
+    const { h, root, modes, set, child } = await team(true)
+    modes.set(child.id, 'read-only')
+    h.service.handlePreset(child, 'danger-full-access')
+    await Promise.resolve()
+    expect(set).not.toHaveBeenCalled()
+    h.service.handlePreset(root, 'danger-full-access')
+    modes.set(root.id, 'danger-full-access')
+    await Promise.resolve()
+    expect(set).toHaveBeenCalledTimes(1)
+    expect(modes.get(child.id)).toBe('read-only')
+    expect(modes.get(activationChild(h, 'worker-b'))).toBe('danger-full-access')
+  })
+
+  it('reports a permission failure once, omits raw output and stops fallback cache mirrors', async () => {
+    const { h, child } = await team()
+    const failure = { isError: true, content: [{ type: 'text', text: 'java.nio.file.AccessDeniedException: private-location' }] }
+    for (let i = 0; i < 2; i++) h.service.observeToolResult(child.id, 'pwsh', failure)
+    const inbox = await h.service.read({}, h.leadExec)
+    expect(inbox.messages).toHaveLength(1)
+    expect(inbox.messages[0]?.text).toContain('权限不足')
+    expect(inbox.messages[0]?.text).not.toContain('private-location')
+    expect(await h.service.resourceGuard(child, 'pwsh', { command: 'robocopy . $env:TEMP /MIR' })).toContain('复制')
+    expect(await h.service.resourceGuard(child, 'bash', { command: 'cp -r . /tmp/project' })).toContain('复制')
+    expect(await h.service.resourceGuard(child, 'bash', { command: 'git status' })).toBeUndefined()
+  })
+
+  it('checks free space before builds and skips inspection commands and disabled checks', async () => {
+    const space = vi.fn(async (path: string) => path === 'workspace' ? 6000 : 100)
+    expect(await preflight('./gradlew assembleDebug', 'workspace', 2048, false, space)).toBe('space')
+    expect(space).toHaveBeenCalledTimes(2)
+    expect(await preflight('robocopy . $env:TEMP /MIR', 'workspace', 0, false, space)).toBe('copy')
+    expect(await preflight('cp -R ./ "$TMPDIR/build-src"', 'workspace', 0, false, space)).toBe('copy')
+    expect(await preflight('rsync -a ./ /tmp/work/', 'workspace', 0, false, space)).toBe('copy')
+    expect(await preflight('cp report.txt /tmp/report.txt', 'workspace', 0, false, space)).toBeUndefined()
+    expect(await preflight('ls build/', 'workspace', 2048, false, space)).toBeUndefined()
+    expect(await preflight('npm run build', 'workspace', 0, false, space)).toBeUndefined()
+    expect(space).toHaveBeenCalledTimes(2)
+  })
+
+  it('tracks temporary directory ownership independently and never trusts a different member to clear it', () => {
+    const created = { agent: 'one', channel: 'swarm-temp', text: '创建 temp folder' }
+    const removed = { ...created, text: '清理 temp folder' }
+    expect(tempReminder([created, { ...removed, agent: 'two' }])).toContain('one')
+    expect(tempReminder([created, removed])).toBe('')
+  })
+
+  it('reminds the reviewer of outstanding temporary files without echoing paths', async () => {
+    const h = makeHarness()
+    await startTwo(h)
+    const id = activationChild(h, 'worker-a')
+    await h.service.post({ channel: 'swarm-temp', text: '创建 private-location' }, h.workerExec(id))
+    await h.service.handleSubagentEnd({ id, stopReason: 'completed' })
+    await h.service.handleSubagentEnd({ id: activationChild(h, 'worker-b'), stopReason: 'completed' })
+    const system = (await h.service.read({}, h.leadExec)).messages.find(m => m.kind === 'system')
+    expect(system?.text).toContain('1 项未确认清理')
+    expect(system?.text).not.toContain('private-location')
+  })
+})
+
 describe('independent swarm-leader', () => {
   const route = { provider: 'p', model: 'planner', reasoningEffort: 'high' }
-  async function delegate() {
+  async function delegate(sendMessage?: SubagentsLike['sendMessage']) {
     const h = makeHarness({ mode: { isActive: () => true }, settings: { roleRoutes: async () => ({
       'swarm-leader': route, implementer: { provider: 'p', model: 'coder' },
     }) } })
+    if (sendMessage) Object.assign(h.host.subagents, { sendMessage })
     const team = await h.service.start({ title: 'Parser', goal: 'Test parser', instructions: 'Check edge cases' }, h.leadExec)
     const id = team.workers[0]!.sessionId!
     const boss = { ...h.workerExec(id), agent: h.host.subagents.children.get(id)! }
     return { h, team, boss, id }
   }
+
+  it('prevents a supervisor with a stale permission scope from spawning another batch', async () => {
+    const { h, boss, id } = await delegate()
+    Object.assign(boss.agent, { session: { id } })
+    h.host.services.sandboxPolicy = {
+      resolve: ({ session }: { session: { id: string } }) => ({ mode: session.id === id ? 'workspace-write' : 'danger-full-access' }),
+    }
+    await expect(h.service.start({ title: 'Rebuild', goal: 'Test', workers: WORKERS }, boss)).rejects.toThrow('swarm-leader=workspace-write')
+    expect(h.host.subagents.started).toHaveLength(1)
+    expect((await h.service.read({}, h.leadExec)).messages[0]?.text).toContain('沙箱范围不一致')
+  })
+
+  it('parks without a report, restores the supervisor on direct messages and escalates only to lead', async () => {
+    const send = vi.fn().mockResolvedValue('accepted')
+    const { h, boss, id } = await delegate(send)
+    const steer = vi.fn()
+    Object.assign(h.host.root, { steer, status: 'idle' })
+    await h.service.start({ title: 'Dev', goal: 'Code', workers: WORKERS }, boss)
+    const a = activationChild(h, 'worker-a')
+    const b = activationChild(h, 'worker-b')
+    const idle = [{ type: 'text', text: '【待命】' }]
+    await h.service.handleAgentStatus(h.host.root.id, 'idle')
+    expect(ready(await snapshot(h)).members[0]?.status).toBe('waiting')
+    h.host.subagents.children.delete(id)
+    await h.service.handleSubagentEnd({ id, stopReason: 'completed', lastAssistantMessage: idle })
+    h.host.subagents.activations[0]!.resolve({ stopReason: 'completed', output: idle })
+    expect(ready(await snapshot(h)).members.find(m => m.sessionId === id)?.status).toBe('waiting')
+    expect((await h.service.read({}, h.leadExec)).messages).toHaveLength(0)
+    await h.service.post({ text: 'progress @all' }, h.workerExec(a))
+    await h.service.post({ text: 'coordination @worker-b' }, h.workerExec(a))
+    expect(send).not.toHaveBeenCalled()
+    await h.service.post({ text: 'blocked @swarm-leader' }, h.workerExec(a))
+    expect(send).toHaveBeenCalledExactlyOnceWith(h.host.root, id, expect.any(Array), expect.any(Object))
+    expect(steer).not.toHaveBeenCalled()
+    await h.service.handleSubagentStart({ id })
+    await h.service.read({}, boss)
+    await h.service.post({ text: 'decision @lead' }, boss)
+    expect(steer).toHaveBeenCalledTimes(1)
+    await h.service.handleAgentStatus(h.host.root.id, 'running')
+    expect(ready(await snapshot(h)).members[0]?.status).toBe('working')
+    await h.service.post({ text: 'continue', to: 'swarm-leader' }, h.leadExec)
+    expect(send).toHaveBeenCalledTimes(2)
+    await h.service.handleSubagentEnd({ id, stopReason: 'completed', lastAssistantMessage: idle })
+    await h.service.handleSubagentEnd({ id: a, stopReason: 'completed' })
+    expect(send).toHaveBeenCalledTimes(2)
+    await h.service.handleSubagentEnd({ id: b, stopReason: 'error' })
+    await h.service.handleSubagentEnd({ id: b, stopReason: 'error' })
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(steer).toHaveBeenCalledTimes(1)
+    await h.service.handleSubagentStart({ id })
+    await h.service.read({}, boss)
+    await h.service.handleSubagentEnd({ id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'review' }] })
+    expect(steer).toHaveBeenCalledTimes(2)
+    expect((await h.service.read({}, h.leadExec)).messages.filter(m => m.kind === 'result').map(m => m.text)).toEqual(['review'])
+  })
+
+  it('retains messages on failed wake and alerts lead without a retry loop', async () => {
+    const send = vi.fn().mockRejectedValue(new Error('at capacity'))
+    const { h, boss } = await delegate(send)
+    const steer = vi.fn()
+    Object.assign(h.host.root, { steer })
+    await h.service.start({ title: 'Dev', goal: 'Code', workers: WORKERS }, boss)
+    const a = h.workerExec(activationChild(h, 'worker-a'))
+    await h.service.post({ text: 'need help @lead' }, a)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(steer).toHaveBeenCalledTimes(1)
+    expect(steer.mock.calls[0][0].content[0].text).toContain('唤醒失败')
+    expect((await h.service.read({}, boss)).messages.map(m => m.text)).toContain('need help @lead')
+    await h.service.stop({}, h.leadExec)
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('filters only managed settlement notices and handles the last worker racing a pause', async () => {
+    const send = vi.fn().mockResolvedValue('accepted')
+    const { h, boss, id } = await delegate(send)
+    const remove = vi.fn().mockReturnValue(true)
+    Object.assign(h.host.root, { inbox: { remove } })
+    for (const senderSessionId of [id, 'unrelated']) {
+      h.service.handleInboxInserted(h.host.root.id, {
+        id: 'notice-' + senderSessionId, source: { kind: 'subagent-settled', senderSessionId },
+      } as never, h.host.root)
+    }
+    expect(remove).toHaveBeenCalledExactlyOnceWith('notice-' + id)
+    await h.service.start({ title: 'Dev', goal: 'Code', workers: WORKERS }, boss)
+    for (const name of ['worker-a', 'worker-b']) {
+      await h.service.handleSubagentEnd({ id: activationChild(h, name), stopReason: 'completed' })
+    }
+    await h.service.handleSubagentEnd({ id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '【待命】' }] })
+    expect(send).toHaveBeenCalledTimes(1)
+    await expect(h.service.update({ status: 'completed' }, h.leadExec)).rejects.toThrow('初审')
+    expect((await h.service.wait(boss)).reason).toContain('结束本轮')
+  })
 
   it('delegates first, nests workers and sends only the reviewed report up for final acceptance', async () => {
     const { h, team, boss, id } = await delegate()
@@ -1700,7 +1886,11 @@ describe('independent swarm-leader', () => {
     expect((await waiting).reason).toBe('message')
     const inbox = await h.service.read({}, h.leadExec)
     expect(inbox.messages.filter(m => m.kind === 'result').map(m => m.agent)).toEqual(['swarm-leader'])
-    expect((await h.service.update({ status: 'completed' }, h.leadExec)).status).toBe('completed')
+    expect((await h.service.update({ status: 'completed', finalReview: 'verified by lead' }, h.leadExec)).status).toBe('completed')
+    const reference = await h.service.resultReference(team.swarmId)
+    expect(reference).toContain('review with test evidence')
+    expect(reference).toContain('verified by lead')
+    expect(reference).not.toContain('progress')
   })
 
   it('only accepts the bound manager and permits a separate rework batch', async () => {

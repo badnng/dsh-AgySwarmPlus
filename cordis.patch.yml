@@ -6,6 +6,8 @@
 #   maxWorkers:    maximum real subagents one swarm may start (default: 8)
 #   maxMessageChars: per-post text cap (default: 8000)
 #   devMode:       expose the sanitized Raw tab and diagnostics (default: false)
+#   syncFullAccess: propagate explicit lead full-access switches to live members (default: false)
+#   minFreeMiB:    reserve for local build and temporary volumes (default: 2048, 0 disables)
 - insert:
     - id: dsh-agyswarmplus
       name: 'dsh-agyswarmplus'

@@ -15,7 +15,7 @@ const CWD = resolve('/work/project')
 describe('Config schema', () => {
   it('accepts the cordis.patch.yml shape and materializes defaults', () => {
     const parsed = Config({ dataDir: '', maxWorkers: 8, maxMessageChars: 8000, devMode: false })
-    expect(parsed).toEqual({ dataDir: '', maxWorkers: 8, maxMessageChars: 8000, devMode: false, maxGraphMessages: DEFAULT_MAX_GRAPH_MESSAGES })
+    expect(parsed).toEqual({ dataDir: '', maxWorkers: 8, maxMessageChars: 8000, devMode: false, maxGraphMessages: DEFAULT_MAX_GRAPH_MESSAGES, syncFullAccess: false, minFreeMiB: 2048 })
   })
 
   it('fills defaults for omitted fields', () => {

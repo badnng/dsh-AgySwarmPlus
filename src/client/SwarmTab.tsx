@@ -5,6 +5,7 @@ import type { SwarmMember } from '../shared/protocol.ts'
 import type { SwarmT } from './locales.ts'
 import {
   debugFlagEnabled,
+  memberParentSessionId,
   subagentChatAddress,
   useSwarmSession,
 } from './state.ts'
@@ -27,23 +28,16 @@ export function SwarmTab({
     return dispose
   }, [tab.actions, store])
 
-  const openAside = (member: SwarmMember): void => {
-    if (member.sessionId === undefined) return
-    const root = state.core?.rootSessionId
-    if (root === undefined) return
+  const openMember = (member: SwarmMember, aside = false): void => {
+    if (!state.core || !member.sessionId) return
+    const parent = memberParentSessionId(state.core, member)
+    if (!parent) return
+    if (!aside && openMain(parent, member.sessionId)) return
     try {
-      tab.actions.openResource(subagentChatAddress(root, member.sessionId), { preferNewPane: true })
+      tab.actions.openResource(subagentChatAddress(parent, member.sessionId), { preferNewPane: true })
     } catch {
       // The subagentchat resource provider may be absent in a reduced profile.
     }
-  }
-
-  const openMember = (member: SwarmMember): void => {
-    if (member.sessionId === undefined) return
-    const root = state.core?.rootSessionId
-    if (root === undefined) return
-    if (openMain(root, member.sessionId)) return
-    openAside(member)
   }
 
   const translate = t as unknown as SwarmT
@@ -60,7 +54,7 @@ export function SwarmTab({
       initialFocusMember={params.focusMember}
       debugRequested={debugRequested}
       onOpenMember={openMember}
-      onOpenMemberAside={openAside}
+      onOpenMemberAside={member => openMember(member, true)}
     />
   )
 }

@@ -1,6 +1,6 @@
 # dsh-AgySwarmPlus
 
-发布包名为 `dsh-agyswarmplus`，当前版本为 `0.1.0`。已安装旧包 `dsh-swarm` 时，请勿在同一 profile 同时启用两个版本，以免命令和工具冲突。
+发布包名为 `dsh-agyswarmplus`，当前版本为 [0.1.1](https://github.com/badnng/dsh-AgySwarmPlus/releases/tag/v0.1.1)。已安装旧包 `dsh-swarm` 时，请勿在同一 profile 同时启用两个版本，以免命令和工具冲突。
 
 在 DeepSeek Harness 的 Web 会话中组织多名子智能体协作。当前会话负责交办和终审，独立的 `swarm-leader` 拆分任务、选择角色、启动成员并初审。右侧 Hive 面板展示任务、消息、成员和协作关系。
 
@@ -25,7 +25,7 @@ dsh plugin --profile web add github:badnng/dsh-agyswarmplus
 如果当前 npm 源可以访问 [dsh-agyswarmplus](https://www.npmjs.com/package/dsh-agyswarmplus) 的正式版本，可通过 DSH 将插件安装到 Web 配置中。
 
 ```sh
-dsh plugin --profile web add dsh-agyswarmplus@0.1.0
+dsh plugin --profile web add dsh-agyswarmplus@0.1.1
 ```
 
 若提示找不到包或版本，请改用上面的 GitHub 安装方式。
@@ -58,10 +58,16 @@ dsh plugin --profile web add dsh-agyswarmplus@0.1.0
 
 团队负责人使用独立的 `swarm-leader` 配置。六种执行角色分别是 `researcher`、`implementer`、`verifier`、`reviewer`、`scribe` 和 `general`。角色用于分工和选择模型，不提供文件权限隔离。成员共享工作目录，建议明确各自可修改的文件及验收标准。
 
-- 没有独立工作时，两级负责人分别通过 `swarm_wait` 等待消息、相关成员结束或用户输入。待命没有轮询计时器。普通成员回报先交由团队负责人处理。
+- 在支持唤醒的 DSH 中，两级负责人无事时结束本轮输出。成员定向联系 `swarm-leader` 或本批成员全部结束时，负责人恢复工作。负责人请求决策或提交初审报告时，主会话收到通知。普通进度可留在看板上。
 - 要求避开某模型时，说明替补模型和思考强度。替换只作用于命中该条件的角色，不会重写 Hive 配置。
 - 换模时请指定执行成员、目标模型和档位。插件先读取旧会话引用，确认原成员退出后才新建子会话接手。已完成的工作保留在共享目录。旧会话快照可能截断，接手前应复核已有成果。
 - 初审和终审都需要模型判断。工具会检查初审报告是否存在，不能保证结论正确。处理敏感项目时，请确认所选模型供应商适合接收任务、代码和引用的对话内容。
+
+## 跨会话引用成果
+
+在输入框键入 `@`，从「Swarm 成果」选择已完成的任务。默认展示最近 3 条，输入 `@swarm` 或任务关键词可查找更多。普通对话候选默认隐藏插件登记的子会话，输入 `@swarm:` 可查找原始子会话。
+
+发送时会将任务目标、已记录的成员结果、初审和终审正文提供给当前模型。过长的内容会截断。终审正文由 lead 在标记完成时通过 `swarm_update.finalReview` 保存。旧任务没有记录的内容会标明缺失。跨项目引用前请确认当前模型可以接收这些资料。
 
 ## 配置与排查
 
@@ -73,6 +79,12 @@ dsh plugin --profile web add dsh-agyswarmplus@0.1.0
 | `maxWorkers` | 8 | 执行成员上限，同时受宿主并发限制 |
 | `maxMessageChars` | 8000 | 单条看板消息上限 |
 | `devMode` | false | 开启额外诊断视图 |
+| `syncFullAccess` | false | 启用后，主会话明确切换到完全访问时，插件会尝试将同一团队中权限仍匹配原沙箱模式的成员同步为完全访问。仅在信任整个团队时开启。 |
+| `minFreeMiB` | 2048 | 常见本地构建和复制命令执行前的可用空间下限，单位为 MiB。设为 0 关闭空间检查。 |
+
+派工前如果主会话与团队负责人的沙箱模式不一致，插件会暂停派工并上报。主会话收紧权限后，权限更宽的成员会被限制调用工具，已启动的外部进程可能仍在运行。
+
+插件要求成员优先复用现有缓存，并在 `swarm-temp` 频道登记大型临时目录及清理情况。空间检查和复制保护按命令特征识别，无法覆盖所有脚本和远程环境。插件不会根据看板消息自动删除文件。
 
 如果只有团队负责人，先检查它是否已调用 `swarm_start` 派工，以及宿主是否至少还有一个空闲名额。若更新后看不到新的模型选项，请检查当前 profile 使用的安装来源，并确认后端已重启。
 

@@ -37,6 +37,33 @@ import { SwarmStore } from './store.ts'
 import { SwarmSettingsService } from './settings.ts'
 import { makeSwarmTools } from './tools.ts'
 
+interface ReferenceResolver {
+  listCandidates(agent: unknown, query?: string, limit?: number, signal?: AbortSignal): Promise<{ sessionId: string }[]>
+}
+
+/** DSH 0.3 has no candidate exclusion hook. Scope this adapter to the active resolver
+ * and restore its original method on unload. Explicit swarm: searches still work. */
+export function filterSwarmReferences(resolver: ReferenceResolver, store: SwarmStore): () => void {
+  const original = resolver.listCandidates
+  const own = Object.getOwnPropertyDescriptor(resolver, 'listCandidates')
+  const filtered: ReferenceResolver['listCandidates'] = async function (this: ReferenceResolver, agent, query, limit, signal) {
+    const rows = await original.call(this, agent, query, limit, signal)
+    if (/^swarm[:：]/i.test(query ?? '')) return rows
+    const visible = rows.filter(row => !store.isSwarmChild(row.sessionId))
+    if (!limit || rows.length < limit || visible.length === rows.length) return visible
+    // Refill the page if recent workers crowded ordinary conversations out.
+    const more = await original.call(this, agent, query, Number.MAX_SAFE_INTEGER, signal)
+    return more.filter(row => !store.isSwarmChild(row.sessionId)).slice(0, limit)
+  }
+  if (own?.configurable === false || !Object.isExtensible(resolver)) return () => {}
+  Object.defineProperty(resolver, 'listCandidates', { value: filtered, writable: true, configurable: true })
+  return () => {
+    if (Object.getOwnPropertyDescriptor(resolver, 'listCandidates')?.value !== filtered) return
+    if (own) Object.defineProperty(resolver, 'listCandidates', own)
+    else Reflect.deleteProperty(resolver, 'listCandidates')
+  }
+}
+
 /** Stable Cordis plugin name (matches `cordis.patch.yml` insert id). */
 export const name = 'dsh-agyswarmplus'
 
@@ -80,7 +107,10 @@ export function apply(ctx: Context, config: SwarmConfig = {}): void {
     // The native tool's allowlist/default applies only to native delegation.
     // Swarm dispatch goes directly through startActivation, never this tool.
     const removeGuard = ctx.on('tools/pre-execute', async (exec, next) => {
-      if (!exec.agent || (exec.name !== 'list_subagent_models' && exec.name !== 'subagent')) return next()
+      if (!exec.agent) return next()
+      const denied = await service.resourceGuard(exec.agent, exec.name, exec.arguments, !!exec.host)
+      if (denied) return { kind: 'deny' as const, reason: denied }
+      if (exec.name !== 'list_subagent_models' && exec.name !== 'subagent') return next()
       const sessionId = exec.agent.session?.id || exec.agent.id
       if (!modeStore.isActive(sessionId) && !service.isLiveMember(sessionId)) return next()
       return {
@@ -120,6 +150,11 @@ export function apply(ctx: Context, config: SwarmConfig = {}): void {
   ctx.inject(['webServer'], (webCtx) => {
     const route = makeSwarmRoute(service, settings, modeStore)
     webCtx.effect(() => webCtx.webServer.register(route), 'dsh-agyswarmplus: routes')
+    webCtx.inject(['sessionReferenceResolver'], scope => {
+      const resolver = scope.get('sessionReferenceResolver') as ReferenceResolver | undefined
+      if (typeof resolver?.listCandidates !== 'function') return
+      scope.effect(() => filterSwarmReferences(resolver, service.store), 'dsh-agyswarmplus: group member references')
+    })
   })
 
   // `/swarm` human command: available whenever the host composes `commands`.

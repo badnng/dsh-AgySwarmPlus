@@ -2,7 +2,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { SwarmOpenParams } from '../shared/protocol.ts'
+import type { SwarmCore, SwarmMember, SwarmOpenParams } from '../shared/protocol.ts'
 import { swarmData, type SwarmClientState, type SwarmSessionStore } from './data-source.ts'
 
 /** Hold one session's shared store while a surface is active. */
@@ -48,10 +48,20 @@ export function openSwarmTab(ctx: ClientContext, sessionId: string, params: Swar
   }
 }
 
+/** DSH checks the immediate parent. Older teams launched workers directly from the root. */
+export function memberParentSessionId(
+  core: Pick<SwarmCore, 'members' | 'rootSessionId'>,
+  member: SwarmMember,
+): string | undefined {
+  if (member.isCoordinator || member.sessionId === core.rootSessionId) return undefined
+  const leader = core.members.find(m => m.name === 'swarm-leader' && m.role === 'swarm-leader')
+  return !leader || leader.id === member.id ? core.rootSessionId : leader.sessionId
+}
+
 /** Open a member's child conversation in the main view when uiWorkspace is available. */
 export function openMemberConversation(
   ctx: ClientContext,
-  rootSessionId: string,
+  parentSessionId: string,
   childSessionId: string,
 ): boolean {
   const workspace = ctx.get('uiWorkspace') as {
@@ -60,7 +70,7 @@ export function openMemberConversation(
   if (workspace?.openSession === undefined) return false
   try {
     workspace.openSession({
-      parentSessionId: rootSessionId,
+      parentSessionId,
       childSessionId,
       mode: 'continuable',
     })
@@ -71,8 +81,8 @@ export function openMemberConversation(
 }
 
 /** Canonical resource address for opening a child conversation in the right Sidebar. */
-export function subagentChatAddress(rootSessionId: string, childSessionId: string): string {
-  const query = new URLSearchParams({ parent: rootSessionId, mode: 'continuable' })
+export function subagentChatAddress(parentSessionId: string, childSessionId: string): string {
+  const query = new URLSearchParams({ parent: parentSessionId, mode: 'continuable' })
   return `dsh-resource://subagentchat/session/${encodeURIComponent(childSessionId)}?${query}`
 }
 

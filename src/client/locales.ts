@@ -3,6 +3,8 @@
 export const NS = 'swarm' as const
 
 export const en = {
+  'results.title': 'Swarm results',
+  'results.missing': 'This Swarm result is unavailable. Remove the reference or select another result.',
   'app.name': 'Swarm',
   'tab.title': 'Swarm',
   'mode.chip': 'Swarm on · Awaiting assignments',
@@ -262,6 +264,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 }
 
 export const zh: Record<SwarmKey, string> = {
+  'results.title': 'Swarm 成果',
+  'results.missing': '该 Swarm 成果已不可用，请移除引用或重新选择。',
   'app.name': 'Swarm',
   'tab.title': 'Swarm',
   'mode.chip': 'Swarm 已开启 · 等待分工',

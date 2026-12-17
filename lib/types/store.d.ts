@@ -14,6 +14,7 @@
  * Board lines are never rewritten; a torn final line is tolerated on load and
  * a newline is inserted before the next append so existing bytes survive.
  */
+import type { SwarmResultItem } from './shared/protocol.ts';
 import { type SwarmModelRoute, type SwarmDebugEvent, type SwarmGraphMessage, type SwarmMember, type SwarmMemberStatus, type SwarmMessage, type SwarmMessageKind, type SwarmPlan, type SwarmRunStatus, type SwarmScreenshot } from './shared/protocol.ts';
 import { type ScreenshotExtension } from './paths.ts';
 import type { ResolvedSwarmConfig } from './config.ts';
@@ -39,6 +40,9 @@ export interface SessionIndexEntry extends SwarmLocation {
 export type SwarmMemberRecord = Omit<SwarmMember, 'unread'>;
 /** Contents of `meta.json`. `rootCwd` stays on disk only; never sent to the browser. */
 export interface SwarmMetaFile {
+    finalReview?: string;
+    /** Board posts that were also the author's final answer, stored only once. */
+    resultPostSeqs?: number[];
     delegation?: {
         avoidModel: string;
         replacement: SwarmModelRoute;
@@ -224,6 +228,13 @@ export declare class SwarmStore {
     private persistIndexSync;
     /** Look up one session's index row without loading its swarm. */
     lookupSession(sessionId: string): Promise<SessionIndexEntry | undefined>;
+    private readonly resultRows;
+    /** Child index rows retain older teams even after their root starts another task. */
+    resultLocations(): Map<string, SwarmLocation>;
+    isSwarmChild(id: string): boolean;
+    /** Autocomplete needs only metadata, never the message logs. */
+    listResults(query: string): Promise<SwarmResultItem[]>;
+    private readResultRow;
     /** Record a child session id for a current swarm so the API can resolve it. */
     bindMemberSession(location: SwarmLocation, memberId: string, sessionId: string): Promise<boolean>;
     /** Look up a child session's location (index only; does not load the swarm). */

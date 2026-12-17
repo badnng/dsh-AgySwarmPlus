@@ -89,12 +89,12 @@ export function makeSwarmTools(service: SwarmService): ReturnType<typeof defineT
   const start = defineTool({
     name: 'swarm_start',
     description: [
-      '开启 /swarm 时，当前会话 lead 只提交 title、goal、instructions（用户要求、约束与验收标准），省略 workers，创建独立 swarm-leader。stage=delegated 只代表负责人已启动。当前会话随后用 swarm_wait 待命。',
+      '开启 /swarm 时，当前会话 lead 只提交 title、goal、instructions（用户要求、约束与验收标准），省略 workers，创建独立 swarm-leader。stage=delegated 只代表负责人已启动。当前会话无其他工作就结束本轮，等待自动唤醒。',
       '由 swarm-leader 自行分配角色并再次调用 swarm_start，提供 title、goal、workers，启动下属或追加返工批次，stage=dispatched。不可重用名称，不可另建团队。模型排除要求自动继承。普通成员无权派工。',
       '成员使用 swarm_post 向 swarm-leader 汇报，使用 swarm_read 读取回报。swarm-leader 独立初审，最后用最终回复提交初审报告给当前会话负责人终审。',
       '开启 /swarm 后只按 Hive 角色配置分配，未配置则按 Hive 的继承规则，忽略 workers[].model。替补仅用 swarm_models 核对，禁止按普通子代理白名单筛选。普通模式按「workers[].model 显式覆盖 → Hive 设置里的角色模型与推理档位（researcher/implementer/verifier/reviewer/scribe/general）→ 继承 lead」解析；模型列表、供应商与可选推理档位始终来自 DSH 自己的模型设置。',
       '用户要求避免某个模型时，先询问“替补用哪个模型？思考强度用哪一档（可选模型默认）？”已明确的项无需重复问。等用户确认后，本任务每次 swarm_start 均传 avoidModel 和 replacement，不得猜测、改角色、修改 Hive 或统一切换模型。其他角色沿用 Hive 配置。',
-      '分工后没有独立工作时立即调用 swarm_wait，禁止靠反复查看目录、统计文件数或运行 sleep 等待。返回 JSON：swarmId、head、各 worker 的状态/sessionId/model/error，以及 started/failed 计数。启动失败的 worker 会标记为 failed 并写入系统消息，其余成员继续运行。',
+      '分工后没有独立工作就结束本轮输出，负责人 swarm-leader 用【待命】表示暂停，禁止靠反复查看目录、统计文件数或运行 sleep 等待。返回 JSON：swarmId、head、各 worker 的状态/sessionId/model/error，以及 started/failed 计数。启动失败的 worker 会标记为 failed 并写入系统消息，其余成员继续运行。',
     ].join('\n'),
     host: 'independent',
     parameters: {
@@ -145,7 +145,7 @@ export function makeSwarmTools(service: SwarmService): ReturnType<typeof defineT
       '在当前 swarm 的看板上发布一条消息（kind=post）。lead 与当前 swarm 的 worker 都可以调用；非成员会被拒绝。',
       '收件人解析：to 可传名字或名字数组（如 "lead"、"worker-a" 或 ["lead","worker-a"]），文本中的 @lead / @worker-a / @all 也会被解析；all 或 @all 表示广播给除自己外的所有成员。未知收件人会报错并列出合法成员。',
       'text 会去除首尾空白；不能为空，也不能超过 maxMessageChars（默认 8000）；超限请精简后重试，不会被截断。channel 可选（默认 main；新频道会自动加入 swarm 的频道列表）。',
-      '用途：汇报进度、发现、阻塞、向 lead 提问或向同伴交代接口；保持简洁、信息密度高。此工具只能发布普通 post，不能发布系统消息或 result。',
+      '定向发给 swarm-leader 会唤醒负责人，负责人定向发给 lead 会唤醒主会话。普通进度无需 @，只有需要处理时才定向发消息。用途：汇报进度、发现、阻塞、向 lead 提问或向同伴交代接口；保持简洁、信息密度高。此工具只能发布普通 post，不能发布系统消息或 result。',
       '返回 JSON：{ok, seq, head, to, broadcast, channel}。',
     ].join('\n'),
     host: 'independent',
@@ -207,6 +207,7 @@ export function makeSwarmTools(service: SwarmService): ReturnType<typeof defineT
       threads: THREADS_PARAMETER,
       screenshots: SCREENSHOTS_PARAMETER,
       status: { type: 'string', enum: ['active', 'completed'], description: "可选：'completed' 标记 swarm 完成；'active' 重新标记为进行中（停止请用 swarm_stop）" },
+      finalReview: { type: 'string', description: '标记 completed 时一并填写终审结论、改动文件、验证结果、未完成项和风险，供「Swarm 成果」引用。' },
     },
     output: {
       schema: { type: 'string' },
@@ -241,7 +242,7 @@ export function makeSwarmTools(service: SwarmService): ReturnType<typeof defineT
 
   const wait = defineTool({
     name: 'swarm_wait',
-    description: 'lead 等待初审或决策请求，swarm-leader 等待成员回报。分工后若没有独立任务，立即单独调用，暂停推理等待消息、成员结束或用户输入。不要反复检查文件、轮询进度或执行 sleep。无固定超时。message/settled 后用 swarm_read 获取新消息。swarm-leader 在成员结束后初审并以最终回复提交报告；lead 独立终审并向用户汇报。finished/stopped 后不要重复等待。用户要求保存交接时立即处理，不要等待其他成员结束。不会停止成员或标记已读。',
+    description: '仅供旧版无 swarm-leader 的团队手动阻塞等待。两级团队不要调用此工具。无独立工作时 lead 直接结束本轮，swarm-leader 只回复【待命】，定向消息和验收事件会自动唤醒。',
     host: 'independent',
     parameters: {},
     output: {

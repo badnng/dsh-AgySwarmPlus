@@ -15,7 +15,7 @@ declare module '@deepseek-ai/dsh-client-ui-sidebar-right/client' {
 /** Injected callbacks for the right-Sidebar Hive body. */
 export interface SwarmTabInjected {
     /** Open a member child session in the main view; returns false when unavailable. */
-    readonly openMain: (rootSessionId: string, childSessionId: string) => boolean;
+    readonly openMain: (parentSessionId: string, childSessionId: string) => boolean;
     /** Read the active locale id at render time without subscribing. */
     readonly getLocale: () => string;
 }

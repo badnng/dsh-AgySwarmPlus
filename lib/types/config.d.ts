@@ -20,6 +20,10 @@ export declare const MIN_MAX_GRAPH_MESSAGES = 1;
 export declare const MAX_MAX_GRAPH_MESSAGES = 200000;
 /** Raw plugin configuration (what `cordis.patch.yml` / the profile may set). */
 export interface SwarmConfig {
+    /** Follow an explicit root switch to full access for running Swarm members. */
+    syncFullAccess?: boolean;
+    /** Free space reserve before local temporary builds and bulk copies, in MiB. */
+    minFreeMiB?: number;
     /** Writable data directory; empty means `$DSH_HOME/swarm` (fallback `~/.dsh/swarm`). */
     dataDir?: string;
     /** Maximum workers one swarm may start (1..12). */
@@ -33,6 +37,8 @@ export interface SwarmConfig {
 }
 /** Fully resolved host configuration. */
 export interface ResolvedSwarmConfig {
+    readonly syncFullAccess: boolean;
+    readonly minFreeMiB: number;
     readonly dataDir: string;
     /** Symbolic root label (`$DSH_HOME/swarm` or `configured dataDir`); safe to send to the browser. */
     readonly dataRootLabel: string;

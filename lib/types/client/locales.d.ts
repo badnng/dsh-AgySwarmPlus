@@ -1,6 +1,8 @@
 /** Chinese and English copy for the Swarm UI. */
 export declare const NS: "swarm";
 export declare const en: {
+    readonly 'results.title': "Swarm results";
+    readonly 'results.missing': "This Swarm result is unavailable. Remove the reference or select another result.";
     readonly 'app.name': "Swarm";
     readonly 'tab.title': "Swarm";
     readonly 'mode.chip': "Swarm on · Awaiting assignments";

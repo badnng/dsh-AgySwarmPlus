@@ -202,6 +202,20 @@ export function makeSwarmRoute(
       return
     }
 
+    if (pathname === `${SWARM_API_PREFIX}/results`) {
+      const session = readSessionParam(params)
+      if (!session.ok) return sendError(res, 400, 'invalid-parameter', session.message)
+      const access = await service.access(session.sessionId)
+      if (access.state === 'forbidden') return sendError(res, 403, 'forbidden', access.message)
+      const id = params.get('swarmId')
+      if (id !== null) {
+        const text = await service.resultReference(id)
+        if (!text) return sendError(res, 404, 'not-found', 'Swarm 成果已不可用')
+        return sendJson(res, 200, { text })
+      }
+      return sendJson(res, 200, { items: await service.store.listResults((params.get('q') ?? '').slice(0, 200)) })
+    }
+
     if (isModePath) {
       const session = readSessionParam(params)
       if (!session.ok) return sendError(res, 400, 'invalid-parameter', session.message)

@@ -39,6 +39,7 @@ export interface AgentRef {
     readonly inbox?: {
         readonly nextStep?: readonly unknown[];
         readonly nextTurn?: readonly unknown[];
+        remove?(id: string): boolean;
     };
     readonly id: string;
     readonly session?: {
@@ -100,6 +101,12 @@ export interface ActivationSpecLike {
 }
 /** Structural view of `ctx.subagents`. */
 export interface SubagentsLike {
+    sendMessage?(sender: AgentRef, targetId: string, content: {
+        type: 'text';
+        text: string;
+    }[], options: {
+        signal: AbortSignal;
+    }): Promise<unknown>;
     startActivation(spec: ActivationSpecLike): Promise<ActivationLike>;
     rootOf(caller: unknown): AgentRef;
     namesOf(caller: unknown): {
@@ -210,6 +217,7 @@ export interface ScreenshotInput {
     caption?: string;
 }
 export interface UpdateSwarmInput {
+    finalReview?: string;
     title?: string;
     goal?: string;
     phase?: PhaseInput;
@@ -356,8 +364,20 @@ export declare class SwarmService {
     private readonly childSessions;
     private disposed;
     private readonly inboxListeners;
-    handleInboxInserted(id: string): void;
+    handleInboxInserted(id: string, message?: UserMessage, agent?: AgentRef): void;
     isLiveMember(id: string): boolean;
+    /** Only the root's own preset event can request a live upgrade. DSH writes the
+     * preset before its mode and approval knobs, so read them after the switch. */
+    handlePreset(session: {
+        id: string;
+    }, preset: string): void;
+    private checkMemberScope;
+    private resourceAlert;
+    observeToolResult(id: string, name: string, result: {
+        isError?: boolean;
+        content?: ContentTextBlockLike[];
+    }): void;
+    resourceGuard(agent: AgentRef, name: string, args: unknown, remote?: boolean): Promise<string | undefined>;
     private readonly shutdown;
     constructor(deps: SwarmServiceDeps);
     /** Stop accepting lifecycle writes; listeners are disposed by the plugin. */
@@ -404,11 +424,15 @@ export declare class SwarmService {
         worker: SwarmWorkerOutcome;
     }>;
     private stopForHandoff;
-    private notifyReview;
+    private deliverReview;
+    private notifyLead;
     private launchWorker;
+    private checkDispatchScope;
     start(input: StartSwarmInput, exec: ToolExecLike): Promise<SwarmStartResult>;
     /** `swarm_post`: append one message to the board as the calling member. */
     post(input: PostSwarmInput, exec: ToolExecLike): Promise<SwarmPostResult>;
+    /** Restore the same continuable session, even after DSH released its Agent. */
+    private wakeSupervisor;
     /** Park the lead tool call without polling the model or consuming inbox cursors. */
     wait(exec: ToolExecLike): Promise<{
         ok: true;
@@ -448,6 +472,7 @@ export declare class SwarmService {
      * status is fabricated for agents that are gone.
      */
     reconcileLiveAgents(): Promise<number>;
+    resultReference(swarmId: string): Promise<string | undefined>;
     private isSessionReachable;
     /**
      * Authorize a browser request for `sessionId`: the id must be syntactically

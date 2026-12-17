@@ -34,6 +34,10 @@ export const MAX_MAX_GRAPH_MESSAGES = 200_000
 
 /** Raw plugin configuration (what `cordis.patch.yml` / the profile may set). */
 export interface SwarmConfig {
+  /** Follow an explicit root switch to full access for running Swarm members. */
+  syncFullAccess?: boolean
+  /** Free space reserve before local temporary builds and bulk copies, in MiB. */
+  minFreeMiB?: number
   /** Writable data directory; empty means `$DSH_HOME/swarm` (fallback `~/.dsh/swarm`). */
   dataDir?: string
   /** Maximum workers one swarm may start (1..12). */
@@ -48,6 +52,8 @@ export interface SwarmConfig {
 
 /** Fully resolved host configuration. */
 export interface ResolvedSwarmConfig {
+  readonly syncFullAccess: boolean
+  readonly minFreeMiB: number
   readonly dataDir: string
   /** Symbolic root label (`$DSH_HOME/swarm` or `configured dataDir`); safe to send to the browser. */
   readonly dataRootLabel: string
@@ -84,6 +90,10 @@ export const Config: z<SwarmConfig> = z.object({
     .max(MAX_MAX_MESSAGE_CHARS)
     .default(DEFAULT_MAX_MESSAGE_CHARS)
     .description('Maximum characters accepted for one board post (200-32000)'),
+  syncFullAccess: z.boolean().default(false)
+    .description('Propagate an explicit lead switch to full access to active Swarm children'),
+  minFreeMiB: z.natural().min(0).max(1048576).default(2048)
+    .description('Local build and temporary storage reserve in MiB (0 disables the check)'),
   devMode: z.boolean()
     .default(false)
     .description('Expose the sanitized Raw diagnostics tab and dev snapshot block'),
@@ -147,6 +157,8 @@ export function resolveConfig(
   )
 
   let devMode = false
+  const minFreeMiB = integerOption('minFreeMiB', raw.minFreeMiB, 2048, 0, 1048576, issues)
+  if (raw.syncFullAccess !== undefined && typeof raw.syncFullAccess !== 'boolean') issues.push('syncFullAccess must be a boolean')
   if (raw.devMode !== undefined && raw.devMode !== null) {
     if (typeof raw.devMode !== 'boolean') issues.push('devMode must be a boolean')
     else devMode = raw.devMode
@@ -168,6 +180,8 @@ export function resolveConfig(
     maxMessageChars,
     devMode,
     maxGraphMessages,
+    minFreeMiB,
+    syncFullAccess: raw.syncFullAccess === true,
   }
 }
 

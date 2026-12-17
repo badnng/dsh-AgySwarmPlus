@@ -14,6 +14,15 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import { type SwarmConfig } from './config.ts';
+import { SwarmStore } from './store.ts';
+interface ReferenceResolver {
+    listCandidates(agent: unknown, query?: string, limit?: number, signal?: AbortSignal): Promise<{
+        sessionId: string;
+    }[]>;
+}
+/** DSH 0.3 has no candidate exclusion hook. Scope this adapter to the active resolver
+ * and restore its original method on unload. Explicit swarm: searches still work. */
+export declare function filterSwarmReferences(resolver: ReferenceResolver, store: SwarmStore): () => void;
 /** Stable Cordis plugin name (matches `cordis.patch.yml` insert id). */
 export declare const name = "dsh-agyswarmplus";
 /** Required services for the Host half; `webServer` is optional (see `apply`). */

@@ -2,7 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { resultSource } from './client/results.ts'
+import { zh } from './client/locales.ts'
+import { filterSwarmReferences } from './index.ts'
 import { resolveConfig, type ResolvedSwarmConfig } from './config.ts'
 import { SwarmModeStore } from './mode.ts'
 import { makeSwarmRoute } from './routes.ts'
@@ -224,6 +227,75 @@ async function seed(h: RouteHarness) {
   }, h.leadExec)
   return { childA: h.activationChild('worker-a'), childB: h.activationChild('worker-b') }
 }
+
+describe('Swarm result references', () => {
+  const path = SWARM_API_PREFIX + '/results?sessionId=other-live'
+  it('groups completed teams, defers report loading until send, and keeps old teams addressable', async () => {
+    const h = makeHarness()
+    const { childA, childB } = await seed(h)
+    expect(json(await h.invocation(path)).items).toEqual([])
+    await h.service.post({ text: 'intermediate chatter', to: 'lead' }, h.workerExec(childA))
+    await h.service.post({ text: 'done ' + childA, to: 'lead' }, h.workerExec(childA))
+    for (const id of [childA, childB]) {
+      await h.service.handleSubagentEnd({ id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'done ' + id }] })
+    }
+    const result = await h.service.update({ status: 'completed', finalReview: 'verified @file.ts' }, h.leadExec)
+    expect(json(await h.invocation(path + '&q=missing')).items).toEqual([])
+    const source = resultSource(key => zh[key])
+    const fetch = vi.fn(async (url: string) => {
+      const response = await h.invocation(url)
+      return new Response(String(response.body), { status: response.status })
+    })
+    vi.stubGlobal('fetch', fetch)
+    try {
+      const session = { sessionId: 'other-live' }
+      expect(await source.candidates(session, { query: '', signal, quoted: true })).toEqual([])
+      const rows = await source.candidates(session, { query: 'swarm:API', signal })
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({ section: 'Swarm 成果', name: 'API test' })
+      const chip = source.onPick({ candidate: rows[0]! })!.insert
+      expect(chip.ref).toContain(result.swarmId)
+      expect(chip.ref).not.toContain('verified')
+      expect(fetch).toHaveBeenCalledTimes(1)
+      await seed(h)
+      const text = await source.codec.serialize(chip.ref, signal)
+      expect(text).toContain('done ' + childA)
+      expect(text).toContain('done ' + childB)
+      expect(text).toContain('verified \\u0040file.ts')
+      expect(text).not.toContain('intermediate chatter')
+      expect(text).not.toContain(h.cwd)
+      expect(json(await h.invocation(path)).items).toHaveLength(1)
+      const reopened = new SwarmService({ host: h.host, config: h.service.config })
+      expect(await reopened.store.listResults('API')).toHaveLength(1)
+      expect(await reopened.resultReference(result.swarmId)).toBe(text)
+      reopened.dispose()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('guards both discovery and resolution, and rejects stale references', async () => {
+    const h = makeHarness()
+    for (const url of [path, path + '&swarmId=unknown']) {
+      expect((await h.invocation(url, { peer: NON_OWNER })).status).toBe(403)
+      expect((await h.invocation(url.replace('other-live', 'unknown'))).status).toBe(403)
+    }
+    expect((await h.invocation(path + '&swarmId=unknown')).status).toBe(404)
+  })
+
+  it('refills ordinary session candidates and restores the resolver on unload', async () => {
+    const h = makeHarness()
+    const { childA, childB } = await seed(h)
+    const rows = [childA, childB, 'root-1', 'unrelated'].map(sessionId => ({ sessionId }))
+    const original = async (_agent: unknown, _query = '', limit = 2) => rows.slice(0, limit)
+    const resolver = { listCandidates: original }
+    const dispose = filterSwarmReferences(resolver, h.store)
+    expect(await resolver.listCandidates({}, '', 2)).toEqual(rows.slice(2))
+    expect(await resolver.listCandidates({}, 'swarm:', 2)).toEqual(rows.slice(0, 2))
+    dispose()
+    expect(resolver.listCandidates).toBe(original)
+  })
+})
 
 describe('route registration and authorization', () => {
   it('registers one prefix route with required auth and GET-only dispatch', async () => {
