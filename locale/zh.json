@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "dsh-AgySwarmPlus",
+    "description": "在 DSH Web 中组建协作团队。当前会话交办任务并终审，独立的团队负责人负责拆分、派工与初审。可在 Hive 中为负责人和六种执行角色选择模型与推理档位，查看任务、消息、成员和协作关系。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

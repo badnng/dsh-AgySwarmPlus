@@ -1,0 +1,16 @@
+# dsh-agyswarmplus bundle patch: inserts the Host/Client plugin row into the web profile.
+#
+# Optional configuration (set under `config:` on this row or in the profile's
+# own patch layer):
+#   dataDir:       where swarm records are written (default: $DSH_HOME/swarm)
+#   maxWorkers:    maximum real subagents one swarm may start (default: 8)
+#   maxMessageChars: per-post text cap (default: 8000)
+#   devMode:       expose the sanitized Raw tab and diagnostics (default: false)
+- insert:
+    - id: dsh-agyswarmplus
+      name: 'dsh-agyswarmplus'
+      config:
+        dataDir: ''
+        maxWorkers: 8
+        maxMessageChars: 8000
+        devMode: false

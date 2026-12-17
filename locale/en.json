@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "dsh-AgySwarmPlus",
+    "description": "Delegate work to a Swarm Leader in DeepSeek Harness Web. Configure models for the leader and six worker roles, follow progress on the shared board and review results in the original session.",
+    "detail": "docs/DETAIL.md"
+  }
+}

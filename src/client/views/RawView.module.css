@@ -1,0 +1,317 @@
+/* Raw dev diagnostics: meta grid, event stream, sanitized JSON snapshot. */
+
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  /* View-level container so `@container swarm` matches under CSS Modules
+     container-name hashing (see MembersView.module.css). */
+  container-type: inline-size;
+  container-name: swarm;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.title {
+  margin: 0;
+  color: var(--sw-fg, #1d1f21);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.note {
+  margin: -2px 0 0;
+  color: var(--sw-fg-muted, #5d676f);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* Disabled state ------------------------------------------------------- */
+
+.disabledCard {
+  padding: 12px 14px;
+  border: 1px dashed var(--sw-border, rgba(0, 0, 0, 0.1));
+  border-radius: 10px;
+  background: var(--sw-card, #ffffff);
+}
+
+.disabledText {
+  margin: 0;
+  color: var(--sw-fg-muted, #5d676f);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* Meta grid ------------------------------------------------------------ */
+
+.metaGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.metaItem {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--sw-card-border, rgba(0, 0, 0, 0.08));
+  border-radius: 8px;
+  background: var(--sw-card, #ffffff);
+}
+
+.metaLabel {
+  margin: 0;
+  color: var(--sw-fg-muted, #5d676f);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 15px;
+  text-transform: uppercase;
+}
+
+.metaValue {
+  margin: 2px 0 0;
+  color: var(--sw-fg, #1d1f21);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.mono {
+  font-family: var(--sw-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Sections ------------------------------------------------------------- */
+
+.section {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--sw-card-border, rgba(0, 0, 0, 0.08));
+  border-radius: 10px;
+  background: var(--sw-card, #ffffff);
+}
+
+.sectionHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-bottom: 6px;
+}
+
+.sectionTitle {
+  margin: 0;
+  color: var(--sw-fg, #1d1f21);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.sectionMeta {
+  color: var(--sw-fg-muted, #5d676f);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+
+.empty {
+  margin: 2px 0;
+  color: var(--sw-fg-muted, #5d676f);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* Event stream --------------------------------------------------------- */
+
+.events {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.eventRow {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 3px 7px;
+  padding: 6px 0;
+  border-top: 1px solid var(--sw-border, rgba(0, 0, 0, 0.1));
+}
+
+.eventRow:first-child {
+  border-top: none;
+  padding-top: 2px;
+}
+
+.eventRow:last-child {
+  padding-bottom: 0;
+}
+
+.eventTime {
+  color: var(--sw-fg-muted, #5d676f);
+  font-family: var(--sw-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.eventKind {
+  display: inline-flex;
+  align-items: center;
+  max-width: 96px;
+  padding: 1px 5px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--sw-fill, rgba(0, 0, 0, 0.06));
+  color: var(--sw-fg-2, #3d4348);
+  font-family: var(--sw-mono, ui-monospace, monospace);
+  font-size: 10px;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eventText {
+  min-width: 0;
+  color: var(--sw-fg-2, #3d4348);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Snapshot ------------------------------------------------------------- */
+
+.snapshotTools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.last20 {
+  color: var(--sw-fg-faint, #9da5ab);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.copyButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--sw-border, rgba(0, 0, 0, 0.1));
+  border-radius: 6px;
+  background: var(--sw-field, rgba(0, 0, 0, 0.04));
+  color: var(--sw-fg-2, #3d4348);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.copyButton:hover {
+  border-color: color-mix(in srgb, var(--sw-primary, #007acc) 42%, var(--sw-border, rgba(0, 0, 0, 0.1)));
+  background: color-mix(in srgb, var(--sw-primary, #007acc) 7%, transparent);
+  color: var(--sw-fg, #1d1f21);
+}
+
+.copyButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--sw-primary, #007acc) 70%, transparent);
+  outline-offset: 2px;
+}
+
+.copyButtonDone {
+  border-color: color-mix(in srgb, var(--sw-success, #63984f) 45%, transparent);
+  background: color-mix(in srgb, var(--sw-success, #63984f) 10%, transparent);
+  color: var(--sw-success, #63984f);
+}
+
+.copyButtonFailed {
+  border-color: color-mix(in srgb, var(--sw-error, #cb3d3d) 45%, transparent);
+  background: color-mix(in srgb, var(--sw-error, #cb3d3d) 9%, transparent);
+  color: var(--sw-error, #cb3d3d);
+}
+
+.pre {
+  max-height: 420px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--sw-border, rgba(0, 0, 0, 0.1));
+  border-radius: 8px;
+  background: var(--sw-field, rgba(0, 0, 0, 0.04));
+  color: var(--sw-fg-2, #3d4348);
+  font-family: var(--sw-mono, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 1.6;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  scrollbar-width: thin;
+}
+
+.pre:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--sw-primary, #007acc) 70%, transparent);
+  outline-offset: 2px;
+}
+
+@container swarm (max-width: 430px) {
+  .section {
+    padding: 9px 10px;
+  }
+
+  .metaGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .eventKind {
+    max-width: 72px;
+  }
+
+  .pre {
+    max-height: 360px;
+    padding: 9px 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copyButton {
+    transition: none;
+  }
+}

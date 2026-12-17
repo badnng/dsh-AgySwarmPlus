@@ -1,0 +1,85 @@
+.body {
+  min-width: 0;
+  color: var(--sw-fg, #1d1f21);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.paragraph {
+  margin: 0;
+}
+
+.paragraph + .paragraph {
+  margin-top: 6px;
+}
+
+.mention {
+  color: var(--sw-primary, #007acc);
+  font-weight: 550;
+  border-radius: 4px;
+  padding: 0 2px;
+  background: color-mix(in srgb, var(--sw-primary, #007acc) 9%, transparent);
+}
+
+.unknownMention {
+  color: var(--sw-fg-muted, #5d676f);
+  background: transparent;
+  font-weight: 400;
+}
+
+.broadcast {
+  background: color-mix(in srgb, var(--sw-primary, #007acc) 13%, transparent);
+}
+
+.citation {
+  display: inline-block;
+  padding: 0 3px;
+  border-radius: 4px;
+  color: var(--sw-primary, #007acc);
+  background: color-mix(in srgb, var(--sw-primary, #007acc) 8%, transparent);
+  font-family: var(--sw-mono, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 1.45;
+  vertical-align: baseline;
+}
+
+.citationButton {
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  font-family: var(--sw-mono, ui-monospace, monospace);
+  font-size: 11px;
+}
+
+.citationButton:hover {
+  background: color-mix(in srgb, var(--sw-primary, #007acc) 16%, transparent);
+}
+
+.code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--sw-fill, rgba(0, 0, 0, 0.06));
+  font-family: var(--sw-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+
+.codeBlock {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--sw-card-border, rgba(0, 0, 0, 0.08));
+  background: var(--sw-field, rgba(0, 0, 0, 0.035));
+  font-family: var(--sw-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--sw-warning, #bca136) 42%, transparent);
+  color: inherit;
+}

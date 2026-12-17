@@ -1,0 +1,449 @@
+/* Per-role model settings. Colors come from the pane's --sw-* variables;
+   the root uses the existing `swarm` inline-size container for responsive
+   layout (single column at narrow widths, label/select columns when wide). */
+
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  /* View-level container so this module's `@container swarm` rules resolve to
+     the view width under CSS Modules container-name hashing (the pane root's
+     hashed container name differs per module). */
+  container-type: inline-size;
+  container-name: swarm;
+  color: var(--sw-fg, #1d1f21);
+  font-family: var(--sw-font, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+  font-size: 13px;
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.title {
+  margin: 0;
+  color: var(--sw-fg, #1d1f21);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.note {
+  margin: 0;
+  color: var(--sw-fg-muted, #5d676f);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* Loading / error ------------------------------------------------------ */
+
+.stateCard {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--sw-card-border, rgba(0, 0, 0, 0.08));
+  border-radius: 10px;
+  background: var(--sw-card, #ffffff);
+  color: var(--sw-fg-muted, #5d676f);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.loadingDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sw-fg-faint, #9da5ab);
+  animation: swarm-settings-pulse 1.4s ease-in-out infinite;
+}
+
+.errorCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--sw-error, #cb3d3d) 35%, var(--sw-card-border, rgba(0, 0, 0, 0.08)));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--sw-error, #cb3d3d) 6%, var(--sw-card, #ffffff));
+}
+
+.errorText {
+  margin: 0;
+  color: var(--sw-error, #cb3d3d);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.errorActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Lead / scope cards --------------------------------------------------- */
+
+.leadCard {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--sw-card-border, rgba(0, 0, 0, 0.08));
+  border-radius: 10px;
+  background: var(--sw-card, #ffffff);
+}
+
+.leadModel {
+  margin: 0;
+  color: var(--sw-fg, #1d1f21);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.scopeNote {
+  margin: 0;
+  color: var(--sw-fg-muted, #5d676f);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* Warnings ------------------------------------------------------------- */
+
+.warning {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--sw-warning, #bca136) 38%, var(--sw-border, rgba(0, 0, 0, 0.1)));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--sw-warning, #bca136) 8%, var(--sw-card, #ffffff));
+  color: var(--sw-fg-2, #3d4348);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.warningTitle {
+  margin: 0;
+  color: var(--sw-fg, #1d1f21);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.warningText {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.warningDetail {
+  margin: 0;
+  color: var(--sw-fg-muted, #5d676f);
+  overflow-wrap: anywhere;
+}
+
+.failureList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding-left: 16px;
+  overflow-wrap: anywhere;
+}
+
+/* Role cards ----------------------------------------------------------- */
+
+.roleList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.roleCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--sw-card-border, rgba(0, 0, 0, 0.08));
+  border-radius: 10px;
+  background: var(--sw-card, #ffffff);
+}
+
+.roleInfo {
+  min-width: 0;
+}
+
+.roleTitle {
+  display: block;
+  margin: 0;
+  color: var(--sw-fg, #1d1f21);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.roleDesc {
+  margin: 2px 0 0;
+  color: var(--sw-fg-muted, #5d676f);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.roleControl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(124px, 150px);
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.select {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--sw-border, rgba(0, 0, 0, 0.1));
+  border-radius: 8px;
+  background: var(--sw-field, rgba(0, 0, 0, 0.04));
+  color: var(--sw-fg, #1d1f21);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.effortSelect {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.select:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--sw-primary, #007acc) 40%, var(--sw-border, rgba(0, 0, 0, 0.1)));
+}
+
+.select:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--sw-primary, #007acc) 70%, transparent);
+  outline-offset: 2px;
+}
+
+.select:disabled {
+  opacity: 0.62;
+  cursor: default;
+}
+
+.effective {
+  margin: 0;
+  color: var(--sw-fg-muted, #5d676f);
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.roleNote {
+  margin: 0;
+  color: var(--sw-fg-faint, #9da5ab);
+  font-size: 10.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Footer / actions ----------------------------------------------------- */
+
+.footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 2px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.primaryButton,
+.secondaryButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, filter 0.15s ease;
+}
+
+.primaryButton {
+  border: none;
+  background: var(--sw-primary, #007acc);
+  color: #ffffff;
+}
+
+.primaryButton:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.secondaryButton {
+  padding: 0 10px;
+  border: 1px solid var(--sw-border, rgba(0, 0, 0, 0.1));
+  background: transparent;
+  color: var(--sw-fg-2, #3d4348);
+  font-weight: 500;
+}
+
+.secondaryButton:hover:not(:disabled) {
+  background: var(--sw-fill, rgba(0, 0, 0, 0.06));
+  color: var(--sw-fg, #1d1f21);
+}
+
+.primaryButton:disabled,
+.secondaryButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.primaryButton:focus-visible,
+.secondaryButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--sw-primary, #007acc) 70%, transparent);
+  outline-offset: 2px;
+}
+
+.status {
+  color: var(--sw-fg-muted, #5d676f);
+  font-size: 11.5px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.status[data-settings-status='saved'] {
+  color: var(--sw-success, #63984f);
+  font-weight: 550;
+}
+
+.status[data-settings-status='saving'] {
+  color: var(--sw-fg-2, #3d4348);
+}
+
+.status[data-settings-status='failed'] {
+  color: var(--sw-error, #cb3d3d);
+  font-weight: 550;
+}
+
+.saveError {
+  margin: 0;
+  color: var(--sw-error, #cb3d3d);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.updatedAt {
+  margin: 0;
+  color: var(--sw-fg-faint, #9da5ab);
+  font-size: 10.5px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes swarm-settings-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+/* Wide panel: role description on the left, select on the right, and the
+   effective line spanning the full row so long routes do not wrap in a narrow
+   column. The 360 px select keeps `inherit lead model (provider/model)` legible
+   for long model ids. */
+@container swarm (min-width: 600px) {
+  .roleCard {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 420px);
+    align-items: start;
+    column-gap: 16px;
+    row-gap: 4px;
+  }
+
+  .roleInfo {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .roleControl {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: center;
+  }
+
+  .effective {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+@container swarm (max-width: 430px) {
+  .leadCard,
+  .warning,
+  .roleCard,
+  .errorCard,
+  .stateCard {
+    padding: 9px 10px;
+  }
+
+  .actions {
+    gap: 6px;
+  }
+
+  .primaryButton,
+  .secondaryButton {
+    height: 30px;
+    padding: 0 9px;
+    font-size: 11.5px;
+  }
+
+  .select {
+    height: 32px;
+  }
+
+  .roleControl {
+    grid-template-columns: minmax(0, 1fr) minmax(120px, 148px);
+    gap: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loadingDot {
+    animation: none;
+  }
+
+  .primaryButton,
+  .secondaryButton {
+    transition: none;
+  }
+}
