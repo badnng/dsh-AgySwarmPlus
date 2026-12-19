@@ -52,6 +52,24 @@ function tabLabel(tab: SwarmTabId, t: SwarmT): string {
   }
 }
 
+function TeamUsage({members, preset, locale}: { members: readonly SwarmMember[]; preset?: string; locale: string }) {
+  const zh = locale.startsWith('zh')
+  const active = members.flatMap(m => m.usage ? [m.usage] : [])
+  const total = (key: 'input' | 'cached' | 'output' | 'steps' | 'wakes') => active.reduce((n,u) => n + u[key], 0)
+  const input = total('input')
+  const cached = total('cached')
+  if (!active.length && !preset) return null
+  return <div style={{ fontSize: 12, lineHeight: 1.7, marginBottom: 10, overflowWrap: 'anywhere' }}>
+    {preset && <strong>{zh ? '团队模板' : 'Team preset'} · {preset}</strong>}
+    {!!active.length && <details>
+      <summary style={{cursor: 'pointer'}}>{zh ? '团队用量' : 'Team usage'} · {(input + cached + total('output')).toLocaleString()} tokens</summary>
+      {zh ? '输入 / 缓存 / 输出' : 'Input / cache / output'} · {[input,cached,total('output')].map(n => n.toLocaleString()).join(' / ')}
+      <br />{total('steps')}{zh ? ' 步' : ' steps'} · {total('wakes')}{zh ? ' 次通知' : ' notices'} · {zh ? '缓存占输入' : 'Cached share'} {((cached / (input + cached || 1)) * 100).toFixed(1)}%
+      <br />{zh ? '仅统计组队期间宿主上报的用量，分项见成员页。' : 'Host-reported usage during this run. See Members for details.'}
+    </details>}
+  </div>
+}
+
 /** Root Swarm pane. */
 export function SwarmPane({
   sessionId, state, store, t, locale, navigationRevision,
@@ -364,6 +382,17 @@ export function SwarmPane({
             <div className={css.viewScroll}>
               <div className={css.inner}>
                 {currentTab === 'overview' && (
+                  <>
+                    <TeamUsage members={core.members} preset={core.preset} locale={locale} />
+                    {core.tempRecords && <details style={{fontSize: 12, marginBottom: 10}}>
+                      <summary>{locale.startsWith('zh') ? '临时目录登记' : 'Temporary directories'} · {core.tempRecords.length}</summary>
+                      {core.tempRecords.map(r => <div key={r.id} style={{overflowWrap: 'anywhere'}}>
+                        {r.id} · {locale.startsWith('zh') ? {create:'待清理', clean:'已清理', retain:'保留', failed:'清理失败'}[r.action] : r.action} · {r.agent}
+                      </div>)}
+                    </details>}
+                  </>
+                )}
+                {currentTab === 'overview' && (
                   <OverviewView
                     core={core}
                     t={t}
@@ -376,6 +405,9 @@ export function SwarmPane({
                 )}
                 {currentTab === 'members' && (
                   <MembersView
+                    control={core.viewer.kind === 'root' && core.status === 'active' && !core.members.some(m =>
+                      m.name === 'swarm-leader' && ['done','failed','stopped'].includes(m.status))
+                      ? (member, action, instructions) => store.control(core.swarmId, member, action, instructions) : undefined}
                     members={core.members}
                     viewer={core.viewer}
                     rootSessionId={core.rootSessionId}

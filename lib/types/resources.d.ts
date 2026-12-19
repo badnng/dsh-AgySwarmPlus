@@ -21,5 +21,6 @@ export declare function tempReminder(messages: readonly {
     channel: string;
     agent: string;
     text: string;
+    temp?: import('./shared/protocol.ts').TempEntry;
 }[]): string;
 export {};

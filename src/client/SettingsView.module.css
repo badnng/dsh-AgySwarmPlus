@@ -17,6 +17,21 @@
   font-size: 13px;
 }
 
+.presets, .preferences {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+  min-width: 0;
+  padding: 12px;
+  background: var(--sw-card);
+  border: 1px solid var(--sw-card-border);
+  border-radius: 10px;
+}
+.preferences summary, .presets legend { font-weight: 600; font-size: 12px; }
+.preferences summary { cursor: pointer; }
+.preferences .presets { border: none; padding: 10px 0 0; font-size: 12px; }
+.line { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
+.presets .select { width: 100%; min-width: 0; box-sizing: border-box; }
 .header {
   display: flex;
   flex-direction: column;

@@ -35,6 +35,7 @@ import {
   roleKeyFor,
   snapshotEtag,
   type SwarmCounts,
+  POST_INTENTS, type SwarmSettingsFile, type SwarmUsage, type TempEntry,
   type SwarmDebugEvent,
   type SwarmGraphMessage,
   type SwarmGraphResponse,
@@ -53,6 +54,7 @@ import {
   type SwarmSnapshotUnchanged,
   type SwarmViewer,
 } from './shared/protocol.ts'
+import { namedPreset, shouldNotify } from './communication.ts'
 import {
   newScreenshotId,
   readScreenshotSource,
@@ -66,7 +68,7 @@ import {
   errorMessage,
   sanitizeEventText,
   withUnread,
-  type MemberPatch,
+  type MemberPatch, type TeamConfig,
   type SwarmLocation,
   type SwarmLoggerLike,
   type SwarmMemberRecord,
@@ -140,7 +142,7 @@ function supervisorBriefing(title: string, goal: string, workers: readonly Valid
     '目标：' + title + '。' + goal,
     '你负责分解任务，先调用 swarm_models 了解 Hive，再亲自调用 swarm_start，传 title、goal、workers（每人明确 name、role、task，默认省略 model）。按实际任务选择 researcher、implementer、verifier、reviewer、scribe 或 general。不得把自己列入 workers。避用规则由后端继承。下列分工如有仅供参考：',
     ...workers.map(w => w.name + ' (' + w.role + ')：' + w.task),
-    '使用 swarm_read 接收成员汇报和负责人指令。用 swarm_post 给成员具体建议。需要返工时在成员结束后用 swarm_start 追加新名字的执行成员并复核。仅当需要负责人决策时向 lead 发消息。尚未派工时不要等待。禁止直接调用原生子代理、另建团队、切换模型或标记团队完成。',
+    '使用 swarm_read 接收成员汇报和负责人指令，已含成员状态。派工禁止要求成员手动汇报完工。仅下游依赖就绪需提前派工时设 notifyOnFinish=true。用 swarm_control 管理暂停、恢复、改派与停止。未确认旧成员停写前不得让接手者写相同路径。仅当需要负责人决策时向 lead 发消息，指定 intent=decision 或 critical，禁止发送进度和回执。尚未派工时不要等待。禁止直接调用原生子代理、另建团队、切换模型或标记团队完成。',
     '已派工且还有成员执行时，若没有独立工作，只回复【待命】结束本轮。不要调用 swarm_wait 或轮询。定向消息或全员结束会唤醒你，届时用 swarm_read 读取并处理。待命不代表初审完成。',
     '全员结束后读取剩余回报，独立核查实际文件、测试及验收标准。不能仅复述下级自报。未完成项和失败项明确列出，提出返工建议。',
     '初审完成后在最终回复中提交初审报告，包含结论、逐项证据、风险、未通过项及待决策事项。报告将自动送交 lead 终审，不直接给用户下结论。',
@@ -148,14 +150,14 @@ function supervisorBriefing(title: string, goal: string, workers: readonly Valid
 }
 
 function messagesAlreadyEscalated(state: Readonly<SwarmState>) {
-  return state.messages.some(m => m.agent === SYSTEM_AGENT && m.to.includes(COORDINATOR_NAME)
+  return state.messages.some(m => m.seq > (state.meta.reviewRestartSeq ?? 0) && m.agent === SYSTEM_AGENT && m.to.includes(COORDINATOR_NAME)
     && m.text.startsWith('swarm-leader 未完成有效初审'))
 }
 
 function reviewReport(state: Readonly<SwarmState>) {
   const manager = supervisorOf(state.members)
   if (manager?.status !== 'done') return undefined
-  return state.messages.findLast(m => m.kind === 'result' && m.agent === SUPERVISOR && m.to.includes(COORDINATOR_NAME))
+  return state.messages.findLast(m => m.seq > (state.meta.reviewRestartSeq ?? 0) && m.kind === 'result' && m.agent === SUPERVISOR && m.to.includes(COORDINATOR_NAME))
 }
 
 // Called only on a nonterminal -> terminal transition under the swarm lock.
@@ -173,7 +175,7 @@ function requestReview(tx: SwarmTx): SwarmMessage | undefined {
       return
     }
     const complete = workers.length && workers.every(m => isTerminalMemberStatus(m.status)) && reviewReport(tx.state)
-    if (messagesAlreadyEscalated(tx.state)) return
+    if (!complete && messagesAlreadyEscalated(tx.state)) return
     const text = complete
       ? 'swarm-leader 已提交初审报告。请 lead 读取报告，对照用户要求独立终审并汇报，只有通过才能标记 completed。'
       : 'swarm-leader 未完成有效初审，请负责人核查阻塞与成员状态，不得直接标记完成。'
@@ -303,6 +305,7 @@ export interface ToolExecLike {
 // ---------------------------------------------------------------------------
 
 export interface StartWorkerInput {
+  notifyOnFinish?: boolean
   name: string
   task: string
   role?: string
@@ -323,7 +326,10 @@ export interface PhaseInput {
   total: number
 }
 
+export interface ControlInput { member: string; action: string; instructions?: string }
+
 export interface StartSwarmInput {
+  preset?: string
   avoidModel?: string
   replacement?: StartWorkerInput['model']
   title: string
@@ -336,6 +342,9 @@ export interface StartSwarmInput {
 }
 
 export interface PostSwarmInput {
+  intent?: string
+  temp?: { id: string; action: string; path?: string }
+  confirms?: number
   text: string
   to?: string | string[]
   channel?: string
@@ -379,6 +388,7 @@ export interface SwarmWorkerOutcome {
 }
 
 export interface SwarmStartResult {
+  preset?: string
   stage?: 'delegated' | 'dispatched'
   ok: true
   swarmId: string
@@ -403,6 +413,7 @@ export interface SwarmPostResult {
 }
 
 export interface SwarmReadResult {
+  team?: string[]
   ok: true
   head: number
   readThrough: number
@@ -549,6 +560,7 @@ function validateThreadsInput(raw: unknown, workerNames: ReadonlySet<string>): S
 }
 
 interface ValidatedWorker {
+  notifyOnFinish?: boolean
   name: string
   role: string
   task: string
@@ -598,7 +610,7 @@ function validateWorkersInput(raw: unknown, maxWorkers: number): ValidatedWorker
         ...(effort === undefined || effort.length === 0 ? {} : { reasoningEffort: effort }),
       }
     }
-    workers.push({ name, role, task, ...(model === undefined ? {} : { model }) })
+    workers.push({ name, role, task, notifyOnFinish: record.notifyOnFinish === true, ...(model === undefined ? {} : { model }) })
   }
   return workers
 }
@@ -719,14 +731,14 @@ export function buildWorkerBriefing(input: {
     `【协作方式】`,
     RESOURCE_POLICY,
     `- 你是运行在 DeepSeek Harness 中的真实子代理，与 ${recipient} 及其他 worker 共享同一个工作目录和文件系统；你的改动对其他成员立即可见。`,
-    `- 使用 swarm_post 发布进度、发现、阻塞和问题：必须提供 text；可用 to 指定收件人（如 "${recipient}"、"worker-a"），或在正文中 @${recipient} / @成员名 / @all 广播；可选 channel（默认 main）。定向消息会唤醒负责人，仅在有阻塞、决策请求或需要协调时 @ 负责人。常规进度不用 @，最终结果会自动汇总。`,
+    `- 使用 swarm_post 发布进度、发现、阻塞和问题：必须提供 text；可用 to 指定收件人（如 "${recipient}"、"worker-a"），或在正文中 @${recipient} / @成员名 / @all 广播；可选 channel（默认 main）。用 intent=blocker/decision/coordination 处理阻塞、决策或协调。控制指令须先读取，落实后发 intent=ack，confirms 填对应序号。常规进度不用 @，最终结果会自动汇总。`,
     `- 使用 swarm_read 读取发给你的消息（包括 @all 广播和 ${recipient} 的指示）；在开始工作前、阶段之间和遇到阻塞时按需调用，读完会自动推进你的未读游标。`,
     `- 不要调用 swarm_start、swarm_update、swarm_stop、swarm_switch_model；不要尝试管理其他成员。`,
     `- 你可以使用标准工具（读写文件、命令执行、检索等）完成工作；只修改与任务相关的文件，遵守共享工作区的写入边界。`,
     `- 当前成员：${recipient}${others.length > 0 ? `、${others}` : ''}。`,
     '',
     `【完成】`,
-    `- 完成后直接用最终回复给出结果：结论、改动文件、验证方式与结果、未解决的问题。你的最终回复会被自动记录为发给 ${recipient} 的 result 消息。`,
+    `- 禁止另发完工帖，忽略派工中重复提交报告的要求。完成后直接用最终回复给出结果：结论、改动文件、验证方式与结果、未解决的问题。你的最终回复会被自动记录为发给 ${recipient} 的 result 消息。`,
     `- 如果无法完成，请说明原因和已尝试的方案，不要伪造结果。`,
   ].join('\n')
 }
@@ -759,7 +771,7 @@ interface ChildTarget {
   issues?: Set<ResourceIssue>
   readonly location: SwarmLocation
   readonly memberName: string
-  readonly managedParent?: string
+  managedParent?: string
   endSeen?: boolean
   lastWakeSeq?: number
 }
@@ -791,6 +803,7 @@ export interface SwarmServiceDeps {
   now?: () => number
   /** Per-profile role-model settings (read lazily at each `swarm_start`). */
   settings?: {
+    teamSettings?(): Promise<SwarmSettingsFile>
     roleRoutes(): Promise<SwarmRoleRoutes>
     snapshot?(sessionId: string, rootSessionId: string): Promise<import('./shared/protocol.ts').SwarmSettingsResponse>
   }
@@ -809,6 +822,39 @@ export class SwarmService {
   /** Child session id -> owning swarm + member name (fast path for events). */
   private readonly childSessions = new Map<string, ChildTarget>()
   private disposed = false
+  private readonly requestedPreset = new Map<string, string>()
+  observeRequest(id: string, text: string) {
+    this.requestedPreset.delete(id)
+    if (/^\s*(?:\/swarm\s|(?:请)?(?:使用|采用|调用|用|切换到|模板)|--preset)/i.test(text)) {
+      this.requestedPreset.set(id, text.slice(0, 128))
+      if (this.requestedPreset.size > 256) this.requestedPreset.delete(this.requestedPreset.keys().next().value!)
+    }
+  }
+
+  recordUsage(id: string, data?: Record<string, unknown>, wake = false, deliveredSeq?: number) {
+    if (this.disposed || (!data && !wake)) return
+    const number = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0
+    void this.store.locationForSession(id).then(location => {
+      if (!location || this.disposed) return
+      return this.store.transact(location, tx => {
+        if (tx.state.meta.status !== 'active') return
+        const m = tx.state.members.find(m => m.sessionId === id)
+        if (!m) return
+        if (deliveredSeq && deliveredSeq > (m.deliveredSeq ?? 0)) tx.updateMember(m.name, { deliveredSeq })
+        if (tx.state.meta.team?.trackUsage === false) return
+        const usage: SwarmUsage = { ...(m.usage ?? { input: 0, cached: 0, output: 0, steps: 0, wakes: 0 }) }
+        if (wake) usage.wakes++
+        if (data) {
+          usage.steps++
+          usage.input += number(data.inputTokens)
+          usage.cached += number(data.cacheReadTokens)
+          usage.output += number(data.outputTokens)
+          if (typeof data.workbuddyCredits === 'number') usage.credits = (usage.credits ?? 0) + number(data.workbuddyCredits)
+        }
+        tx.updateMember(m.name, { usage })
+      })
+    }).catch(error => this.reportError('usage', error))
+  }
   private readonly inboxListeners = new Map<string, Set<() => void>>()
 
   handleInboxInserted(id: string, message?: UserMessage, agent?: AgentRef): void {
@@ -867,8 +913,8 @@ export class SwarmService {
     if (issues.has(issue)) return
     issues.add(issue)
     const { location, memberName } = target
-    if (issue === 'scope' && [...this.childSessions.values()].some(other =>
-      other !== target && other.location.swarmId === location.swarmId && other.issues?.has('scope'))) return
+    if ([...this.childSessions.values()].some(other =>
+      other !== target && other.location.swarmId === location.swarmId && other.issues?.has(issue))) return
     const text = memberName + '：' + issueText[issue]
     void this.store.transact(location, tx => {
       if (tx.state.meta.status !== 'active') return
@@ -894,13 +940,22 @@ export class SwarmService {
   }
 
   async resourceGuard(agent: AgentRef, name: string, args: unknown, remote = false): Promise<string | undefined> {
-    const target = this.childSessions.get(agent.id)
     if (this.disposed) return
+    const target = this.childSessions.get(agent.id)
     const command = shellCommand(name, args)
     if (!target) {
       if (!command || ![...this.childSessions.values()].some(t => t.location.rootSessionId === agent.id)) return
       const issue = await preflight(command, agent.session?.header?.cwd, remote ? 0 : this.config.minFreeMiB, false)
       return issue && issueText[issue]
+    }
+    // PTC needs the wrapper to dispatch swarm_read/ack. Its nested tools pass this gate individually.
+    if (name !== 'swarm_read' && name !== 'swarm_post' && name !== 'run_code') {
+      const denied = await this.store.inspect(target.location, s => {
+        const m = s.members.find(item => item.name === target.memberName)
+        if (this.stopping.has(agent.id) || s.meta.status !== 'active' || m?.paused || m && isTerminalMemberStatus(m.status)) return '成员已暂停或结束。停止工具调用，回复【待命】。'
+        if (m?.controlSeq && m.controlSeq > (m.confirmedSeq ?? 0)) return '先用 swarm_read 读取控制指令，确认新边界后用 swarm_post 的 intent=ack、confirms=' + m.controlSeq + ' 回执。'
+      })
+      if (denied) return denied
     }
     const root = this.getAgents()?.get(target.location.rootSessionId)
     if (root && target.pendingFullAccess) this.checkMemberScope(agent.id, target, root)
@@ -934,6 +989,9 @@ export class SwarmService {
   dispose(): void {
     this.disposed = true
     this.shutdown.abort()
+    for (const pending of this.pendingNotices.values()) clearTimeout(pending.timer)
+    this.pendingNotices.clear()
+    this.requestedPreset.clear()
     this.childSessions.clear()
   }
 
@@ -1052,9 +1110,12 @@ export class SwarmService {
     const id = caller.rootSessionId
     const snapshot = await this.settings?.snapshot?.(id, id)
     if (!snapshot) throw new SwarmToolError('context', 'Hive 模型设置服务不可用。请勿改用普通子代理列表。')
-    const roles = await this.settings!.roleRoutes()
+    const team = (await this.store.resolveRoot(id))?.state.meta.team
+    const roles = team?.roles ?? await this.settings!.roleRoutes()
     return {
       source: 'Hive',
+      preset: team?.preset,
+      presets: snapshot.settings.presets?.map(p => p.name),
       roles: Object.fromEntries(snapshot.roleKeys.map(role => [role, roles[role] ?? 'inherit'])),
       inherited: snapshot.inherited,
       catalogAvailable: snapshot.catalog !== null,
@@ -1068,10 +1129,11 @@ export class SwarmService {
     }
   }
 
-  async switchModel(input: { member: string; route: SwarmModelRoute; retry?: boolean; instructions?: string }, exec: ToolExecLike) {
+  async switchModel(input: { member: string; route: SwarmModelRoute; retry?: boolean; instructions?: string }, exec: ToolExecLike, expectedId?: string) {
     const caller = this.resolveCaller(exec.agent)
     this.requireLead(caller, 'swarm_switch_model')
     const current = await this.requireCurrentSwarm(caller.rootSessionId)
+    if (expectedId && current.location.swarmId !== expectedId) throw new SwarmToolError('conflict', '团队已变化')
     const target = input.route
     if (!isSwarmModelRoute(target) || !target.reasoningEffort?.trim()) {
       throw new SwarmToolError('invalid-argument', '请确认供应商、模型和思考强度（模型默认填 default）。')
@@ -1210,7 +1272,11 @@ export class SwarmService {
     }
   }
 
+  private readonly stopping = new Set<string>()
+
   private async stopForHandoff(location: SwarmLocation, id: string, root: AgentRef, signal: AbortSignal): Promise<void> {
+    if (this.stopping.has(id)) throw new SwarmToolError('conflict', '成员正在停止，请等待退出')
+    this.stopping.add(id)
     const ready = Promise.withResolvers<void>()
     const check = (s: Readonly<SwarmState>) => {
       const old = s.members.find(m => m.sessionId === id)
@@ -1231,6 +1297,7 @@ export class SwarmService {
       })
       await Promise.all([ready.promise, initiate])
     } finally {
+      this.stopping.delete(id)
       off()
       clearTimeout(timer)
       signal.removeEventListener('abort', cancel)
@@ -1240,11 +1307,16 @@ export class SwarmService {
   // Deliver only after the board commit, and only to this swarm's root conversation.
   private async deliverReview(location: SwarmLocation, review?: SwarmMessage): Promise<void> {
     if (!review) return
-    if (review.to.includes(SUPERVISOR)) await this.wakeSupervisor(location, review.seq)
-    else this.notifyLead(location, review.text)
+    if (review.to.includes(SUPERVISOR)) await this.queueNotice(location, SUPERVISOR, review.seq, '#' + review.seq + ' ' + review.agent + ' ' + review.kind, 0)
+    else {
+      const key = location.swarmId + '/' + COORDINATOR_NAME
+      clearTimeout(this.pendingNotices.get(key)?.timer)
+      this.pendingNotices.delete(key)
+      this.notifyLead(location, review.text, undefined, review.seq)
+    }
   }
 
-  private notifyLead(location: SwarmLocation, text: string | undefined, summary = 'Swarm 全员已结束，等待主智能体验收'): void {
+  private notifyLead(location: SwarmLocation, text: string | undefined, summary = 'Swarm 全员已结束，等待主智能体验收', seq?: number): void {
     if (!text || this.disposed) return
     try {
       const root = this.getAgents()?.get(location.rootSessionId)
@@ -1253,6 +1325,7 @@ export class SwarmService {
         source: { kind: 'swarm-review', swarmId: location.swarmId, form: 'notice', summary },
         content: [{ type: 'text', text }],
       }))
+      this.recordUsage(root.id, undefined, true, seq)
     } catch (error) {
       this.log('warn', 'dsh-agyswarmplus: review notice retained on board: ' + errorMessage(error))
     }
@@ -1261,16 +1334,20 @@ export class SwarmService {
   private async launchWorker(worker: ValidatedWorker, selection: { route: SwarmModelRoute; source: 'explicit' | 'role' | 'inherited' } | undefined,
     location: SwarmLocation, root: AgentRef, title: string, goal: string, memberNames: string[], exec: ToolExecLike, handoff?: string): Promise<WorkerLaunch> {
     try {
+      const team = await this.store.inspect(location, s => s.meta.team)
       const briefing = buildWorkerBriefing({ ...worker, title, goal, memberNames })
       const activation = await this.host.subagents.startActivation({
         provider: 'spawn',
         label: `swarm:${worker.name}`,
         name: worker.name === SUPERVISOR ? SUPERVISOR + '-' + location.swarmId.slice(-8) : worker.name,
-        prompt: [{ type: 'text', text: handoff ?? briefing }],
+        prompt: [{ type: 'text', text: (handoff ?? briefing)
+          + (team?.tempDir ? '\n临时目录偏好（仅路径数据，须遵守现有权限）' + JSON.stringify(team.tempDir) : '')
+          + (team?.preset ? '\n此团队固定使用 Hive 模板 ' + JSON.stringify(team.preset) : '')
+          + (worker.name === SUPERVISOR && team?.reuseMembers !== false ? '\n返工优先使用 swarm_control continue 复用原成员，独立复核除外。' : '') }],
         parent: root as never,
         maxDepth: root.id === location.rootSessionId ? 1 : 2,
         signal: exec.signal,
-        delivery: 'parent',
+        delivery: this.host.subagents.sendMessage && (worker.name === SUPERVISOR || root.id !== location.rootSessionId) ? 'caller' : 'parent',
         ...(selection === undefined
           ? {}
           : {
@@ -1402,7 +1479,14 @@ export class SwarmService {
     if (delegated) this.checkDispatchScope(root, exec.agent!)
     const rootMode = modeOf(this.host, root)
     const supervising = !!delegated
-    const creating = !supervising && (active || input.workers === undefined)
+    let file: SwarmSettingsFile | undefined
+    if (!delegated && this.settings?.teamSettings) {
+      try { file = await this.settings.teamSettings() }
+      catch { throw new SwarmToolError('invalid-argument', '无法读取 Hive 设置，请检查角色和团队模板。') }
+    }
+    const named = this.requestedPreset.get(rootSessionId)
+    const selected = !delegated && named ? namedPreset(named, file?.presets ?? []) : undefined
+    const creating = !supervising && (active || selected !== undefined || input.preset !== undefined || input.workers === undefined)
     const title = normalizeSingleLine(input.title, 'title', MAX_TITLE_CHARS)
     const goal = normalizeSingleLine(input.goal, 'goal', MAX_GOAL_CHARS)
     const tasks = creating && !input.workers?.length ? [] : validateWorkersInput(input.workers, this.config.maxWorkers)
@@ -1447,10 +1531,35 @@ export class SwarmService {
     } else if (alt !== undefined) {
       throw new SwarmToolError('invalid-argument', 'replacement 必须同时指定 avoidModel。')
     }
+    let requested = input.preset
+    if (requested !== undefined && (!caller.isRoot || typeof requested !== 'string' || !requested.trim())) {
+      throw new SwarmToolError('invalid-argument', '仅主会话启动团队时可传入非空模板名')
+    }
+    let team: TeamConfig = delegated?.state.meta.team ?? {}
     let roleRoutes: SwarmRoleRoutes = {}
     try {
-      roleRoutes = (await this.settings?.roleRoutes()) ?? {}
+      if (file) {
+        const { presets, roles, version, updatedAt, ...options } = file
+        if (selected && requested && requested.toLowerCase() !== selected.toLowerCase()) throw new SwarmToolError('conflict', '请使用用户指定的团队模板：' + selected)
+        requested = selected ?? requested
+        team = options
+      }
+      if (requested !== undefined) {
+        const key = requested.trim().normalize('NFC').toLowerCase()
+        const preset = file?.presets?.find(p => p.name.toLowerCase() === key)
+        if (!preset) throw new SwarmToolError('invalid-argument', '无此团队模板：' + requested + '。请用 swarm_models 查看名称。')
+        const snapshot = await this.settings?.snapshot?.(rootSessionId, rootSessionId)
+        for (const route of Object.values(preset.roles)) {
+          const model = snapshot?.catalog?.groups.find(g => g.id === route.provider)?.models.find(m => m.id === route.model)
+          if (!model || (route.reasoningEffort && !model.reasoning?.efforts.some(e => e.id === route.reasoningEffort))) {
+            throw new SwarmToolError('invalid-argument', '请检查模板中的模型或推理档位：' + modelRouteLabel(route))
+          }
+        }
+        team = { ...team, preset: preset.name, roles: preset.roles }
+      }
+      roleRoutes = team.roles ?? file?.roles ?? (await this.settings?.roleRoutes()) ?? {}
     } catch (error) {
+      if (error instanceof SwarmToolError) throw error
       this.log('warn', 'dsh-agyswarmplus: failed to read role-model settings: ' + errorMessage(error))
       throw new SwarmToolError('invalid-argument', '无法读取 Hive 设置，已暂停启动。请核对角色配置，不会自动改用当前会话模型。')
     }
@@ -1536,7 +1645,7 @@ export class SwarmService {
         })
         for (const w of workers) {
           const threadId = nextPlan.threads.find(t => t.tasks.includes(w.name))?.id
-          members.push({ id: w.name, name: w.name, role: w.role, task: w.task, threadId,
+          members.push({ notifyOnFinish: w.notifyOnFinish, id: w.name, name: w.name, role: w.role, task: w.task, threadId,
             status: 'starting', lastReadSeq: 0, createdAt: tx.now, lastActiveAt: tx.now })
         }
         tx.setPlan(nextPlan)
@@ -1546,10 +1655,11 @@ export class SwarmService {
     } else {
       try {
         const created = await this.store.createSwarm({
-          rootSessionId, rootCwd: caller.rootCwd, title, goal, workers, plan, channels,
+          rootSessionId, rootCwd: caller.rootCwd, title, goal, workers, plan, channels, team,
           ...(creating && avoid && alt ? { delegation: { avoidModel: avoid, replacement: alt } } : {}),
         })
         location = created.location
+        this.requestedPreset.delete(rootSessionId)
       } catch (error) {
         if (error instanceof SwarmActiveError) {
           throw new SwarmToolError('conflict', '当前会话已有活动 swarm：' + error.activeNames.join('、') + '。请用 swarm_post 协调、swarm_switch_model 交接。仅用户明确停止时使用 swarm_stop。')
@@ -1629,6 +1739,7 @@ export class SwarmService {
     return {
       ok: true,
       swarmId: location.swarmId,
+      preset: team.preset,
       rootSessionId,
       title,
       status: 'active',
@@ -1640,6 +1751,88 @@ export class SwarmService {
       failed: failed.length,
       ...(warnings.length === 0 ? {} : { warning: warnings.join(' ') }),
     }
+  }
+
+  async controlFromWeb(rootId: string, swarmId: string, input: ControlInput) {
+    const root = this.getAgents()?.get(rootId)
+    if (!root || this.host.subagents.rootOf(root).id !== rootId) throw new SwarmToolError('context', '请先打开根会话')
+    return this.control(input, { agent: root, signal: this.shutdown.signal }, swarmId)
+  }
+
+  async control(input: ControlInput, exec: ToolExecLike, expectedId?: string) {
+    const caller = this.resolveCaller(exec.agent)
+    const { location, state } = caller.isRoot ? await this.requireCurrentSwarm(caller.rootSessionId)
+      : await this.requireSupervisor(caller, exec, 'swarm_control')
+    const { action, member: name } = input
+    const instructions = input.instructions ? normalizeMultiline(input.instructions, 'instructions', 4000) : ''
+    const worker = state.members.find(m => m.name === name)
+    const id = worker?.sessionId
+    const boss = supervisorOf(state.members)
+    if (!worker || !id || worker.isCoordinator || worker === boss || expectedId !== undefined && location.swarmId !== expectedId
+      || state.meta.status !== 'active' || boss && isTerminalMemberStatus(boss.status)) {
+      throw new SwarmToolError('conflict', '仅可管理当前活动团队的执行成员')
+    }
+    if (this.stopping.has(id)) throw new SwarmToolError('conflict', '成员正在停止，请等待退出')
+    if (action === 'handoff') {
+      this.requireLead(caller, 'swarm_control handoff')
+      const route = this.getAgents()?.get(id)?.model?.current?.()
+      if (!route?.provider || !route.model || !instructions || worker.paused) throw new SwarmToolError('conflict', '需要在线成员、当前模型和交接要求。请先恢复暂停的成员。')
+      return this.switchModel({ member: name, instructions, route: {
+        provider: route.provider, model: route.model, reasoningEffort: route.reasoningEffort ?? 'default',
+      } }, exec, location.swarmId)
+    }
+    if (!['stop','pause','resume','redirect','continue'].includes(action)) throw new SwarmToolError('invalid-argument', '成员操作无效')
+    if ((action === 'redirect' || action === 'continue') && !instructions) throw new SwarmToolError('invalid-argument', '请填写新的执行要求')
+    if (action === 'redirect') {
+      if (isTerminalMemberStatus(worker.status)) throw new SwarmToolError('conflict', '成员已结束')
+      return this.post({ to: name, text: instructions, intent: 'control' }, exec)
+    }
+    const send = this.host.subagents.sendMessage
+    const child = this.getAgents()?.get(id)
+    if (action === 'stop' && (!this.host.subagents.interrupt || child && this.host.subagents.rootOf(child).id !== caller.rootSessionId)) {
+      throw new SwarmToolError('context', '无法中断此成员')
+    }
+    if (action !== 'stop' && !send) throw new SwarmToolError('context', '宿主不支持恢复会话')
+    if (action === 'continue') {
+      const liveManager = boss?.sessionId ? this.getAgents()?.get(boss.sessionId) : undefined
+      if (liveManager) this.checkDispatchScope(caller.root, liveManager)
+    }
+    const resume = action === 'resume' || action === 'continue'
+    const before = await this.store.transact(location, tx => {
+      const current = tx.state.members.find(m => m.sessionId === id)
+      const manager = supervisorOf(tx.state.members)
+      if (!current || tx.state.meta.status !== 'active' || manager && isTerminalMemberStatus(manager.status) ||
+        (action === 'continue' ? current.status !== 'done' : isTerminalMemberStatus(current.status)) ||
+        (action === 'resume' && !current.paused) || (action === 'pause' && current.paused)) {
+        throw new SwarmToolError('conflict', '成员状态已变更，请刷新后重试')
+      }
+      if (action === 'continue' && tx.state.members.filter(m => !m.isCoordinator && m !== manager && !isTerminalMemberStatus(m.status)).length >= this.config.maxWorkers) {
+        throw new SwarmToolError('capacity', '已达到成员上限')
+      }
+      tx.updateMember(name, { paused: action === 'pause', ...(resume ? { status: 'working' } : {}) })
+      tx.addEvent('control', name + ' ' + action)
+      return current
+    })
+    try {
+      if (action === 'stop') {
+        if (!child && before.paused && before.status === 'waiting') {
+          await this.finalizeMember({ location, memberName: name, sessionId: id, stopReason: 'aborted', output: [] })
+        } else await this.stopForHandoff(location, id, caller.root, exec.signal)
+      } else if (resume || child) {
+        if (action === 'continue') this.childSessions.set(id, { location, memberName: name, managedParent: boss?.sessionId ?? caller.rootSessionId, endSeen: true })
+        const text = resume ? '继续原任务，先用 swarm_read 核对最新要求。' + instructions : '立即暂停。不要继续操作，只回复【待命】。'
+        await send!.call(this.host.subagents, caller.root, id, [{ type: 'text', text }], { signal: exec.signal })
+        this.recordUsage(id, undefined, true)
+      }
+    } catch (error) {
+      if (action === 'continue') this.childSessions.delete(id)
+      await this.store.transact(location, tx => {
+        const live = tx.state.members.find(m => m.sessionId === id)
+        if (live && !isTerminalMemberStatus(live.status)) tx.updateMember(name, { paused: !!before.paused, status: before.status })
+      })
+      throw new SwarmToolError('conflict', '操作未确认，请核对成员状态。' + errorMessage(error))
+    }
+    return { ok: true, member: name, action }
   }
 
   /** `swarm_post`: append one message to the board as the calling member. */
@@ -1676,7 +1869,31 @@ export class SwarmService {
       else throw new SwarmToolError('invalid-argument', 'to 必须是字符串或字符串数组')
     }
     const roster: SwarmMember[] = members.map(toSwarmMember)
-    const resolved = resolveRecipients({ text, to: toInput, members: roster, self: member.name })
+    const alias = SUPERVISOR + '-' + current.location.swarmId.slice(-8)
+    const normalize = (name: string) => name.replace(/^@/, '').toLowerCase() === alias && !members.some(m => m.name === alias) ? SUPERVISOR : name
+    const resolved = resolveRecipients({
+      text: input.intent === 'control' ? '' : text.replace(/@([a-z0-9-]+)/gi, (_, name: string) => '@' + normalize(name)),
+      to: Array.isArray(toInput) ? toInput.map(normalize) : toInput && normalize(toInput), members: roster, self: member.name,
+    })
+    const intent = POST_INTENTS.find(kind => kind === input.intent)
+    if (input.intent !== undefined && !intent) throw new SwarmToolError('invalid-argument', '不支持的消息用途')
+    const manager = supervisorOf(members)
+    if (intent === 'control' && (!toInput || resolved.broadcast)) throw new SwarmToolError('invalid-argument', '控制消息须明确指定 to，不能广播')
+    if (intent === 'control' && !member.isCoordinator && member !== manager) throw new SwarmToolError('forbidden', '仅负责人可以发出控制指令')
+    if ((intent === 'critical' || intent === 'blocker' || intent === 'decision') && !resolved.to.length && !member.isCoordinator) {
+      resolved.to.push(reportingTo(members, member.name))
+    }
+    let temp: TempEntry | undefined
+    if (input.temp !== undefined) {
+      const entry = input.temp
+      if (!entry || !['create','retain','clean','failed'].includes(entry.action) || typeof entry.id !== 'string'
+        || !/^[a-zA-Z0-9._-]{1,64}$/.test(entry.id) || entry.action === 'create' && !entry.path
+        || entry.path !== undefined && (typeof entry.path !== 'string' || !entry.path.trim() || entry.path.length > 600 || /[\r\n]/.test(entry.path))) {
+        throw new SwarmToolError('invalid-argument', '临时记录需要合法 id、action，创建时需提供 path')
+      }
+      channel = 'swarm-temp'
+      temp = { id: entry.id, action: entry.action as TempEntry['action'], path: entry.path?.trim() }
+    }
     if (resolved.unknown.length > 0) {
       throw new SwarmToolError(
         'invalid-recipient',
@@ -1688,7 +1905,19 @@ export class SwarmService {
       if (currentMember === undefined) {
         throw new SwarmToolError('forbidden', `成员「${member.name}」已不在当前 swarm 中`)
       }
+      if (temp) {
+        const created = tx.state.messages.find(m => m.temp?.id === temp!.id && m.temp.action === 'create')
+        if (temp.action === 'create' ? !!created : !created) throw new SwarmToolError('conflict', '登记 ID 已占用或不存在')
+        if (created && created.agent !== member.name && !member.isCoordinator && member !== manager) throw new SwarmToolError('forbidden', '仅创建者或负责人可更新记录')
+      }
+      if (input.confirms !== undefined) {
+        const original = tx.state.messages.find(m => m.seq === input.confirms)
+        if (intent !== 'ack' || !original || original.intent !== 'control' || !original.to.includes(member.name)
+          || original.seq > currentMember.lastReadSeq || original.seq !== currentMember.controlSeq) throw new SwarmToolError('invalid-argument', '仅可确认本人已读的最新控制消息')
+        tx.updateMember(member.name, { confirmedSeq: original.seq })
+      }
       const message = tx.appendMessage({
+        intent, temp,
         agent: currentMember.name,
         to: [...new Set(resolved.to.map(n => n === COORDINATOR_NAME ? reportingTo(tx.state.members, member.name) : n))],
         broadcast: resolved.broadcast,
@@ -1696,24 +1925,69 @@ export class SwarmService {
         text,
         kind: 'post',
       })
+      if (intent === 'control') {
+        if (!message.to.length || message.broadcast) throw new SwarmToolError('invalid-argument', '请明确指定控制目标')
+        for (const name of message.to) {
+          if (name !== SUPERVISOR && name !== COORDINATOR_NAME) tx.updateMember(name, { controlSeq: message.seq })
+        }
+      }
       tx.updateMember(currentMember.name, { lastActiveAt: tx.now })
       tx.addEvent('post', `${currentMember.name} posted #${message.seq} to [${message.to.join(',')}]${resolved.broadcast ? ' @all' : ''} in #${channel}`)
       return { seq: message.seq, head: tx.state.meta.head, to: [...message.to], broadcast: resolved.broadcast, channel }
     })
-    if (current.state.meta.status === 'active') {
-      const manager = supervisorOf(members)
+    const team = current.state.meta.team
+    if (current.state.meta.status === 'active' && shouldNotify(intent, channel, team?.communication)) {
+      const notice = '#' + result.seq + ' ' + (intent ?? 'message') + ' · ' + member.name + '：' + text.slice(0, 180)
+      const delay = team?.communication !== 'realtime' && intent && ['milestone','coordination'].includes(intent) ? team?.mergeSeconds ?? 15 : 0
       if (manager && member !== manager && result.to.includes(SUPERVISOR)) {
-        await this.wakeSupervisor(current.location, result.seq)
+        await this.queueNotice(current.location, SUPERVISOR, result.seq, notice, delay)
       }
       if (member === manager && result.to.includes(COORDINATOR_NAME)) {
-        this.notifyLead(current.location, 'swarm-leader 定向发来消息，请用 swarm_read 读取并处理。', 'Swarm 负责人请求处理')
+        await this.queueNotice(current.location, COORDINATOR_NAME, result.seq, notice, delay)
+      }
+      if (intent && ['control', 'critical', 'coordination'].includes(intent)) {
+        for (const worker of members) {
+          if (!worker.sessionId || worker.isCoordinator || worker === manager || isTerminalMemberStatus(worker.status) || !result.to.includes(worker.name)) continue
+          const agent = this.getAgents()?.get(worker.sessionId)
+          if (agent?.steer) {
+            agent.steer(createUserMessage({ source: { kind: 'swarm-review', swarmId: current.location.swarmId, form: 'notice', summary: 'Swarm 定向协调' },
+              content: [{ type: 'text', text: notice + '。先 swarm_read 核对全文，控制变更落实后用 ack 和 confirms 确认。' }] }))
+            this.recordUsage(worker.sessionId, undefined, true, result.seq)
+          }
+        }
       }
     }
     return { ok: true, ...result }
   }
 
+  private readonly pendingNotices = new Map<string, { timer: ReturnType<typeof setTimeout>; seq: number; notice: string }>()
+
+  private async queueNotice(location: SwarmLocation, name: string, seq: number, notice: string, delay: number) {
+    const key = location.swarmId + '/' + name
+    const pending = this.pendingNotices.get(key)
+    if (pending) {
+      if (delay) { pending.seq = seq; pending.notice = notice; return }
+      clearTimeout(pending.timer)
+      this.pendingNotices.delete(key)
+    }
+    if (delay) {
+      const timer = setTimeout(() => {
+        const last = this.pendingNotices.get(key)
+        this.pendingNotices.delete(key)
+        if (last) void this.queueNotice(location, name, last.seq, last.notice, 0).catch(e => this.reportError('batch notice', e))
+      }, delay * 1000)
+      timer.unref()
+      this.pendingNotices.set(key, { timer, seq, notice })
+      return
+    }
+    if (this.disposed) return
+    if (name === SUPERVISOR) return this.wakeSupervisor(location, seq, notice)
+    const unread = await this.store.inspect(location, s => s.meta.status === 'active' && s.members.some(m => m.isCoordinator && m.lastReadSeq < seq))
+    if (unread) this.notifyLead(location, notice + '。请用 swarm_read 读取并处理，无需回复普通回执。', 'Swarm 负责人请求处理', seq)
+  }
+
   /** Restore the same continuable session, even after DSH released its Agent. */
-  private async wakeSupervisor(location: SwarmLocation, seq: number): Promise<void> {
+  private async wakeSupervisor(location: SwarmLocation, seq: number, notice = ''): Promise<void> {
     if (this.disposed || !this.host.subagents.sendMessage) return
     const id = await this.store.inspect(location, state => {
       const manager = supervisorOf(state.members)
@@ -1729,8 +2003,9 @@ export class SwarmService {
     if (target) target.lastWakeSeq = seq
     try {
       await this.host.subagents.sendMessage(root, id, [{
-        type: 'text', text: 'Swarm 有新的定向消息或本批成员已结束。请用 swarm_read 读取并处理。全员结束后初审，否则无事时只回复【待命】结束本轮，禁止轮询。',
+        type: 'text', text: notice + ' Swarm 有新的定向消息或本批成员已结束。请用 swarm_read 读取并处理。全员结束后初审，否则无事时只回复【待命】结束本轮，禁止轮询。',
       }], { signal: this.shutdown.signal })
+      this.recordUsage(id, undefined, true, seq)
     } catch (error) {
       if (target?.lastWakeSeq === seq) delete target.lastWakeSeq
       this.reportError('swarm-leader wake failed', error)
@@ -1806,7 +2081,9 @@ export class SwarmService {
         `当前 agent「${caller.callerName}」不是当前 swarm 的成员；当前成员：${members.join('、')}。`,
       )
     }
-    return { ok: true, head: result.head, readThrough: result.readThrough, messages: result.messages, counts: result.counts }
+    const team = actor.name === SUPERVISOR ? current.state.members.filter(m => !m.isCoordinator && m.name !== SUPERVISOR)
+      .map(m => m.name + '=' + (m.paused ? 'paused' : m.status)) : undefined
+    return { ok: true, head: result.head, readThrough: result.readThrough, messages: result.messages, counts: result.counts, ...(team ? { team } : {}) }
   }
 
   /** `swarm_update`: lead-only plan, screenshot, and status updates. */
@@ -2070,7 +2347,7 @@ export class SwarmService {
       return
     }
     void promise.then(
-      result => target.memberName === SUPERVISOR && target.endSeen ? false : this.finalizeMember({
+      result => target.endSeen ? false : this.finalizeMember({
         location: target.location,
         memberName: target.memberName,
         sessionId: childId,
@@ -2078,7 +2355,7 @@ export class SwarmService {
         output: result?.output ?? [],
         diagnostic: result?.diagnostic,
       }),
-      error => target.memberName === SUPERVISOR && target.endSeen ? false : this.finalizeMember({
+      error => target.endSeen ? false : this.finalizeMember({
         location: target.location,
         memberName: target.memberName,
         sessionId: childId,
@@ -2120,6 +2397,11 @@ export class SwarmService {
         const manager = supervisorOf(tx.state.members)
         const workers = tx.state.members.filter(m => !m.isCoordinator && m !== manager)
         const pending = workers.some(m => !isTerminalMemberStatus(m.status))
+        if (member.paused && status === 'done' && tx.state.meta.status === 'active') {
+          parked = true
+          tx.updateMember(member.name, { status: 'waiting' })
+          return true
+        }
         if (member === manager && status === 'done' && workers.length && tx.state.meta.status === 'active'
           && this.host.subagents.sendMessage && (pending || outputText.trim() === '【待命】')) {
           parked = true
@@ -2145,14 +2427,16 @@ export class SwarmService {
                 break
               }
             }
-            if (member.name === SUPERVISOR || latestAuthored === undefined || latestAuthored.text !== text) {
+            const recipient = reportingTo(tx.state.members, member.name)
+            if (member.name === SUPERVISOR || !latestAuthored || latestAuthored.text !== text ||
+                latestAuthored.kind !== 'post' || !addressesMember(latestAuthored, recipient)) {
               appended = tx.appendMessage({
                 agent: member.name,
-                to: [reportingTo(tx.state.members, member.name)],
+                to: [recipient],
                 broadcast: false,
                 channel: DEFAULT_CHANNEL,
                 text,
-                kind: 'result',
+                kind: 'result', truncated: outputText.length > max,
               })
             } else {
               (tx.state.meta.resultPostSeqs ??= []).push(latestAuthored.seq)
@@ -2163,6 +2447,10 @@ export class SwarmService {
           ? `${member.name} settled (${input.stopReason}); no new result post`
           : `${member.name} settled (${input.stopReason}) -> #${appended.seq}`)
         review = requestReview(tx)
+        if (!review && manager && member !== manager && member.notifyOnFinish && pending && tx.state.meta.status === 'active') {
+          review = appended ?? tx.appendMessage({ kind: 'system', channel: DEFAULT_CHANNEL, broadcast: false, to: [SUPERVISOR],
+            agent: SYSTEM_AGENT, text: member.name + ' 已结束，请检查后续依赖。' })
+        }
         return true
       })
       await this.deliverReview(input.location, review)
@@ -2205,8 +2493,17 @@ export class SwarmService {
       const model = readAgentModel(agent)
       await this.store.transact(target.location, (tx) => {
         const member = findMemberRecord(tx.state.members, info.id, target.memberName)
-        if (member === undefined || isTerminalMemberStatus(member.status)) return
-        if (tx.state.meta.status !== 'active') return
+        if (!member || tx.state.meta.status !== 'active') return
+        const recovered = member.name === SUPERVISOR && member.status === 'failed' && member.sessionId === info.id
+        if (isTerminalMemberStatus(member.status) && !recovered) return
+        if (recovered) {
+          tx.updateMember(member.name, { error: null })
+          tx.state.meta.reviewRestartSeq = tx.state.meta.head
+          tx.addEvent('review-resumed', 'swarm-leader resumed')
+        }
+        if (!target.managedParent && this.host.subagents.sendMessage) {
+          target.managedParent = member.name === SUPERVISOR ? target.location.rootSessionId : supervisorOf(tx.state.members)?.sessionId
+        }
         this.childSessions.set(info.id!, target)
         const patch: MemberPatch = {}
         if (member.status !== 'working') patch.status = 'working'
@@ -2412,6 +2709,10 @@ export class SwarmService {
         ...(lastMessageTime === undefined ? {} : { latestMessageAt: lastMessageTime }),
         ...(meta.plan.phase === undefined ? {} : { phase: meta.plan.phase }),
       }
+      const records = new Map<string, { id: string; action: TempEntry['action']; agent: string }>()
+      for (const message of state.messages) {
+        if (message.temp) records.set(message.temp.id, { id: message.temp.id, action: message.temp.action, agent: message.agent })
+      }
       const dev = this.config.devMode
         ? {
           protocol: SWARM_PROTOCOL_VERSION,
@@ -2430,6 +2731,8 @@ export class SwarmService {
         mode,
         sessionId,
         swarmId: meta.swarmId,
+        ...(records.size ? { tempRecords: [...records.values()] } : {}),
+        ...(meta.team?.preset ? { preset: meta.team.preset } : {}),
         rootSessionId: meta.rootSessionId,
         title: meta.title,
         status: meta.status,
@@ -2548,6 +2851,10 @@ export function attachSwarmEvents(host: SwarmEventHost, service: SwarmService): 
     }
   }
   bind('session/event', (session, event) => {
+    if (session?.id && event?.type === 'assistant/message') service.recordUsage(session.id, event.data?.usage)
+    if (session?.id && event?.type === 'user/message' && event.data?.source?.kind === 'user') {
+      service.observeRequest(session.id, flattenTextBlocks(event.data.content))
+    }
     if (event?.type === 'permission/preset' && session?.id) service.handlePreset(session, event.data.preset)
   })
   bind('tools/result', (exec, result) => {

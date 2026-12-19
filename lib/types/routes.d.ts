@@ -1,5 +1,5 @@
 /**
- * Same-origin read-only HTTP routes for the Swarm Web UI.
+ * Same-origin HTTP routes for the Swarm Web UI.
  *
  * One `prefix` route at `/api/dsh-swarm` (registered with `auth: 'required'`)
  * handles `/snapshot`, `/history`, `/search`, `/graph`, `/screenshot`, and the
@@ -12,9 +12,9 @@
  *      session index and member roster, so an arbitrary session id cannot read
  *      another swarm and unknown ids receive `forbidden` with no data.
  *
- * Read endpoints accept only GET. Saving settings is the single write endpoint:
- * it additionally requires a same-origin check plus a custom
- * `x-dsh-swarm-action: save-settings` header (a cross-origin page cannot send
+ * Read endpoints accept only GET. PUT /settings and POST /control
+ * additionally require a same-origin check plus a custom
+ * `x-dsh-swarm-action` header (a cross-origin page cannot send
  * it without a CORS preflight, which this server does not grant). Every
  * response is `Cache-Control: no-store`; errors use
  * `{ok:false,error:{code,message}}`; no absolute paths, cwd, or env values are

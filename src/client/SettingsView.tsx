@@ -19,6 +19,7 @@ import {
   SWARM_ROLE_KEYS,
   modelRouteLabel,
   modelSelectionLabel,
+  type TeamOptions,
   type SwarmRoleKey,
   type SwarmRoleRoutes,
   type SwarmSettingsResponse,
@@ -103,6 +104,15 @@ export function SettingsView({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [options, setOptions] = useState<TeamOptions>({})
+  const [preset, setPreset] = useState('')
+  const [name, setName] = useState('')
+  const zh = locale.startsWith('zh')
+  const patch = (changes: TeamOptions) => {
+    setOptions(previous => ({ ...previous, ...changes }))
+    setSaveState('idle')
+    setSaveError(null)
+  }
   const [reloadKey, setReloadKey] = useState(0)
 
   const mountedRef = useRef(true)
@@ -131,6 +141,9 @@ export function SettingsView({
         if (!mountedRef.current || requestId !== loadRequestRef.current || controller.signal.aborted) return
         const nextKeys = next.roleKeys.length > 0 ? next.roleKeys : SWARM_ROLE_KEYS
         setResponse(next)
+        setOptions(next.settings)
+        setPreset('')
+        setName('')
         setDraft(valuesFromRoutes(next.settings.roles, nextKeys))
         setDraftEffort(effortsFromRoutes(next.settings.roles, nextKeys))
         setPhase('ready')
@@ -156,14 +169,30 @@ export function SettingsView({
     const keys = response?.roleKeys
     return keys !== undefined && keys.length > 0 ? keys : SWARM_ROLE_KEYS
   }, [response])
-  const savedRoutes: SwarmRoleRoutes = response?.settings.roles ?? {}
+  const presets = options.presets ?? []
+  const savedRoutes: SwarmRoleRoutes = presets.find(item => item.name === preset)?.roles ?? response?.settings.roles ?? {}
   const catalog = response?.catalog ?? null
   const catalogError = response?.catalogError
   const inherited = response?.inherited ?? null
   const inheritedLabel = inherited !== null ? modelRouteLabel(inherited) : t('common.unknown')
   const selectGroups = useMemo(() => buildSelectGroups(catalog), [catalog])
   const draftRoutes = useMemo(() => routesFromValues(draft, draftEffort, roleKeys), [draft, draftEffort, roleKeys])
-  const dirty = useMemo(() => isRoleRoutesDirty(draftRoutes, savedRoutes, roleKeys), [draftRoutes, savedRoutes, roleKeys])
+  const roleDirty = isRoleRoutesDirty(draftRoutes, savedRoutes, roleKeys)
+  const dirty = roleDirty || JSON.stringify(options) !== JSON.stringify(response?.settings ?? {})
+  const choose = (key: string, routes: SwarmRoleRoutes) => {
+    setPreset(key)
+    setDraft(valuesFromRoutes(routes, roleKeys))
+    setDraftEffort(effortsFromRoutes(routes, roleKeys))
+    setSaveState('idle')
+    setSaveError(null)
+  }
+  const newName = name.trim().normalize('NFC')
+  const duplicate = presets.some(p => p.name.toLowerCase() === newName.toLowerCase())
+  const createPreset = () => {
+    patch({ presets: [...presets, { name: newName, roles: draftRoutes }] })
+    choose(newName, draftRoutes)
+    setName('')
+  }
   const invalid = useMemo(() => invalidRoleKeys(draftRoutes, catalog, roleKeys), [draftRoutes, catalog, roleKeys])
   const allInherit = roleKeys.every(key => draft[key] === INHERIT_VALUE)
   const saving = saveState === 'saving'
@@ -227,6 +256,9 @@ export function SettingsView({
 
   const resetDraft = (): void => {
     if (response === null || saving) return
+    setOptions(response.settings)
+    setPreset('')
+    setName('')
     setDraft(valuesFromRoutes(response.settings.roles, roleKeys))
     setDraftEffort(effortsFromRoutes(response.settings.roles, roleKeys))
     setSaveState('idle')
@@ -241,12 +273,17 @@ export function SettingsView({
     setSaveState('saving')
     setSaveError(null)
     try {
-      const next = await store.saveSettings(routesFromValues(draft, draftEffort, roleKeys))
+      const next = await store.saveSettings(preset ? response.settings.roles : draftRoutes, {
+        ...options,
+        presets: presets.map(item => item.name === preset ? { ...item, roles: draftRoutes } : item),
+      })
       if (!mountedRef.current || requestId !== saveRequestRef.current || sessionIdRef.current !== sessionAtStart) return
       const nextKeys = next.roleKeys.length > 0 ? next.roleKeys : SWARM_ROLE_KEYS
       setResponse(next)
-      setDraft(valuesFromRoutes(next.settings.roles, nextKeys))
-      setDraftEffort(effortsFromRoutes(next.settings.roles, nextKeys))
+      setOptions(next.settings)
+      const routes = next.settings.presets?.find(p => p.name === preset)?.roles ?? next.settings.roles
+      setDraft(valuesFromRoutes(routes, nextKeys))
+      setDraftEffort(effortsFromRoutes(routes, nextKeys))
       setSaveState('saved')
     } catch (error) {
       if (!mountedRef.current || requestId !== saveRequestRef.current || sessionIdRef.current !== sessionAtStart) return
@@ -301,6 +338,52 @@ export function SettingsView({
 
       {phase === 'ready' && response !== null && (
         <>
+          <fieldset className={css.presets} disabled={saving}>
+            <legend>{zh ? '团队预设模板' : 'Team presets'}</legend>
+            <div className={css.line}>
+              <select className={css.select} aria-label={zh ? '编辑模板' : 'Edit preset'} value={preset}
+                disabled={roleDirty} onChange={e => {
+                  const key = e.target.value
+                  choose(key, presets.find(p => p.name === key)?.roles ?? response.settings.roles)
+                }}>
+                <option value="">{zh ? '默认团队' : 'Default team'}</option>
+                {presets.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}
+              </select>
+              {preset && <button type="button" className={css.secondaryButton} onClick={() => {
+                patch({ presets: presets.filter(p => p.name !== preset) })
+                choose('', response.settings.roles)
+              }}>{zh ? '删除模板' : 'Delete preset'}</button>}
+            </div>
+            <div className={css.line}>
+              <input className={css.select} value={name} maxLength={40} onChange={e => setName(e.target.value)}
+                placeholder={zh ? '新模板名，例如 轻量组' : 'New preset name'} aria-label={zh ? '新模板名' : 'New preset name'} />
+              <button type="button" className={css.secondaryButton} disabled={!newName || duplicate || presets.length >= 32}
+                onClick={createPreset}>{zh ? '复制为新模板' : 'Duplicate as preset'}</button>
+            </div>
+            <p className={css.note}>{duplicate ? (zh ? '已有同名模板' : 'Name already in use') :
+              preset ? (zh ? '下方只编辑此模板的模型。保存后可说“用' + preset + '模板检查文档”。' : 'Save and use /swarm --preset "' + preset + '" Review docs') :
+              (zh ? '复制下方七个角色的配置，编辑后点保存。切换前请先保存或重置。' : 'Copy all seven roles. Save or reset changes before switching.')}</p>
+          </fieldset>
+          <details className={css.preferences}>
+            <summary>{zh ? '通信与资源 · 所有团队' : 'Communication & resources · All teams'}</summary>
+            <fieldset disabled={saving} className={css.presets}>
+              <label>{zh ? '通信模式' : 'Communication'}
+                <select className={css.select} value={options.communication ?? 'economy'} onChange={e => patch({ communication: e.target.value as TeamOptions['communication'] })}>
+                  <option value="economy">{zh ? '节省 · 决策与异常' : 'Economy · Decisions and issues'}</option>
+                  <option value="balanced">{zh ? '均衡 · 增加里程碑' : 'Balanced · Include milestones'}</option>
+                  <option value="realtime">{zh ? '实时 · 所有定向通知' : 'Real time · All directed posts'}</option>
+                </select>
+              </label>
+              <label>{zh ? '协调与里程碑合并秒数（0 关闭）' : 'Merge window in seconds (0 disables)'}
+                <input type="number" min={0} max={120} className={css.select} value={options.mergeSeconds ?? 15} onChange={e => patch({ mergeSeconds: Number(e.target.value) })} />
+              </label>
+              <label>{zh ? '临时目录偏好' : 'Preferred temporary directory'}
+                <input className={css.select} value={options.tempDir ?? ''} placeholder={zh ? '自动选择' : 'Automatic'} onChange={e => patch({ tempDir: e.target.value })} />
+              </label>
+              <label><input type="checkbox" checked={options.reuseMembers !== false} onChange={e => patch({ reuseMembers: e.target.checked })} /> {zh ? '返工优先复用原成员' : 'Prefer existing workers for revisions'}</label>
+              <label><input type="checkbox" checked={options.trackUsage !== false} onChange={e => patch({ trackUsage: e.target.checked })} /> {zh ? '记录模型用量与通知次数' : 'Track usage and notifications'}</label>
+            </fieldset>
+          </details>
           <div className={css.leadCard}>
             <p
               className={css.leadModel}

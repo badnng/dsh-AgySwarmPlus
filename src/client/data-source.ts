@@ -296,21 +296,32 @@ export class SwarmSessionStore {
    * against DSH's current catalog before writing; errors reject with the
    * Host's message.
    */
-  async saveSettings(roles: SwarmRoleRoutes): Promise<SwarmSettingsResponse> {
-    return this.settingsRequest('PUT', roles)
+  async control(swarmId: string, member: string, action: string, instructions?: string): Promise<void> {
+    const response = await fetch(apiUrl('control', { sessionId: this.sessionId }), {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'content-type': 'application/json', 'x-dsh-swarm-action': 'control' },
+      body: JSON.stringify({ swarmId, member, action, instructions }),
+    })
+    if (!response.ok) throw new Error(settingsErrorMessage(await response.json()) ?? friendlyHttpStatus(response))
+    this.refresh()
+  }
+
+  async saveSettings(roles: SwarmRoleRoutes, options?: import('../shared/protocol.ts').TeamOptions): Promise<SwarmSettingsResponse> {
+    return this.settingsRequest('PUT', roles, undefined, options)
   }
 
   private async settingsRequest(
     method: 'GET' | 'PUT',
     roles: SwarmRoleRoutes | undefined,
     signal?: AbortSignal,
+    options?: import('../shared/protocol.ts').TeamOptions,
   ): Promise<SwarmSettingsResponse> {
     const headers: Record<string, string> = { accept: 'application/json' }
     let body: string | undefined
     if (method === 'PUT') {
       headers['content-type'] = 'application/json'
       headers['x-dsh-swarm-action'] = 'save-settings'
-      body = JSON.stringify({ roles: roles ?? {} })
+      body = JSON.stringify({ ...options, roles: roles ?? {} })
     }
     let response: Response
     try {

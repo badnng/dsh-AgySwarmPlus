@@ -86,7 +86,7 @@ class FakeSubagents implements SubagentsLike {
     const name = spec.name ?? `agent-${this.counter}`
     const childId = `child-${this.counter}-${name}`
     const deferred = Promise.withResolvers<SubagentResultLike>()
-    this.children.set(childId, { id: childId, status: 'running', model: { current: () => ({ provider: 'deepseek', model: 'deepseek-chat' }) } })
+    this.children.set(childId, { id: childId, status: 'running', model: { current: () => spec.agentOptions ?? ({ provider: 'deepseek', model: 'deepseek-chat' }) } })
     this.names.set(childId, name)
     return { childId, name, result: deferred.promise }
   }
@@ -403,6 +403,48 @@ describe('role-model settings routes', () => {
     'x-dsh-swarm-action': 'save-settings',
   }
   const settingsUrl = (sessionId = 'root-1') => `${SWARM_API_PREFIX}/settings?sessionId=${encodeURIComponent(sessionId)}`
+
+  it('saves presets, pins them across dispatches and keeps the default profile untouched', async () => {
+    const h = makeHarness()
+    const route = { provider: 'p', model: 'alt', reasoningEffort: 'high' }
+    const preset = { name: '轻量组', roles: { 'swarm-leader': route, implementer: { ...route, reasoningEffort: 'low' } } }
+    const put = (extra: unknown) => h.invocation(settingsUrl(), {
+      method: 'PUT', headers: SAVE_HEADERS, body: JSON.stringify({ roles: {}, ...extra as object }),
+    })
+    expect((await put({ presets: [preset, preset] })).status).toBe(400)
+    expect((await put({ presets: [{ name: 'bad', roles: { general: { provider: 'p', model: 'old' } } }] })).status).toBe(400)
+    expect((await put({ presets: [preset], communication: 'balanced', mergeSeconds: 5 })).status).toBe(200)
+    expect(json(await put({})).settings).toMatchObject({ roles: {}, presets: [preset], communication: 'balanced' })
+    const task = { title: 'demo', goal: 'try presets' }
+    await expect(h.service.start({ ...task, preset: 'missing' }, h.leadExec)).rejects.toThrow('无此团队模板')
+    h.service.observeRequest('root-1', '/swarm 用轻量组模板完成任务')
+    const result = await h.service.start(task, h.leadExec)
+    expect(result.preset).toBe('轻量组')
+    expect(h.host.subagents.started[0]!.agentOptions).toEqual(route)
+    expect((await put({ presets: [] })).status).toBe(200)
+    const boss = h.workerExec(result.workers[0]!.sessionId!)
+    await h.service.start({ ...task, workers: [{ name: 'dev', task: 'code', role: 'implementer' }] }, boss)
+    expect(h.host.subagents.started[1]!.agentOptions).toEqual(preset.roles.implementer)
+    expect((await h.service.models(boss)).roles['swarm-leader']).toEqual(route)
+    const fresh = new SwarmStore(h.service.config)
+    expect((await fresh.resolveRoot('root-1'))?.state.meta.team?.roles).toEqual(preset.roles)
+  })
+
+  it('scopes web controls to same-origin owner requests for the exact current root team', async () => {
+    const h = makeHarness()
+    const { childA } = await seed(h)
+    const url = SWARM_API_PREFIX + '/control?sessionId='
+    const swarmId = (await h.store.resolveRoot('root-1'))!.location.swarmId
+    const headers = { ...SAVE_HEADERS, 'x-dsh-swarm-action': 'control' }
+    const body = JSON.stringify({ swarmId, member: 'worker-a', action: 'redirect', instructions: 'hold' })
+    const opts = { method: 'POST', headers, body }
+    expect((await h.invocation(url + 'root-1', { ...opts, peer: NON_OWNER })).status).toBe(403)
+    expect((await h.invocation(url + childA, opts)).status).toBe(403)
+    expect((await h.invocation(url + 'root-1', { ...opts, headers: SAVE_HEADERS })).status).toBe(403)
+    expect((await h.invocation(url + 'root-1', { ...opts, body: body.replace(swarmId, 'other') })).status).toBe(409)
+    expect((await h.invocation(url + 'root-1', opts)).status).toBe(200)
+    expect((await h.service.read({}, h.workerExec(childA))).messages[0]?.intent).toBe('control')
+  })
 
   it('serves DSH catalog + inherited model for accessible sessions, including no-swarm ones', async () => {
     const h = makeHarness()

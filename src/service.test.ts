@@ -1759,6 +1759,110 @@ describe('independent swarm-leader', () => {
     return { h, team, boss, id }
   }
 
+  it('keeps acknowledgements silent, routes a real decision, and resolves the exact DSH alias', async () => {
+    const send = vi.fn().mockResolvedValue('ok')
+    const { h, boss, team } = await delegate(send)
+    const steer = vi.fn()
+    Object.assign(h.host.root, { steer })
+    for (const intent of ['progress', 'ack', 'finding', 'milestone']) {
+      await h.service.post({ intent, text: 'update', to: 'lead' }, boss)
+    }
+    expect(steer).not.toHaveBeenCalled()
+    await h.service.post({ intent: 'decision', text: 'choose' }, boss)
+    expect(steer).toHaveBeenCalledTimes(1)
+    expect((await h.service.read({}, h.leadExec)).messages).toHaveLength(5)
+    await h.service.post({ intent: 'critical', text: 'hold', to: 'swarm-leader-' + team.swarmId.slice(-8) }, h.leadExec)
+    expect(send).toHaveBeenCalledOnce()
+    await expect(h.service.post({ intent: 'unknown', text: 'bad' }, boss)).rejects.toThrow('用途')
+  })
+
+  it('merges coordination notifications, lets a decision bypass the window and cancels stale timers', async () => {
+    const { h, boss } = await delegate(vi.fn().mockResolvedValue('ok'))
+    const steer = vi.fn()
+    Object.assign(h.host.root, { steer })
+    vi.useFakeTimers()
+    try {
+      const post = (intent: string) => h.service.post({ text: intent, to: 'lead', intent }, boss)
+      await post('coordination')
+      await post('coordination')
+      expect(steer).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(steer).toHaveBeenCalledOnce()
+      await h.service.read({}, h.leadExec)
+      await post('coordination')
+      await post('decision')
+      expect(steer).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(steer).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('requires a read and acknowledgement before resuming tools after a redirect', async () => {
+    const { h, boss } = await delegate(vi.fn().mockResolvedValue('ok'))
+    await h.service.start({ title: 'Test', goal: 'Run', workers: WORKERS }, boss)
+    const id = activationChild(h, 'worker-a')
+    const child = h.host.subagents.children.get(id)!
+    const steer = vi.fn()
+    Object.assign(child, { steer })
+    const actor = h.workerExec(id)
+    const update = { action: 'redirect', member: 'worker-a', instructions: 'use the new destination' }
+    await expect(h.service.control(update, actor)).rejects.toThrow()
+    await h.service.control(update, boss)
+    expect(steer).toHaveBeenCalledOnce()
+    expect(await h.service.resourceGuard(child, 'write', {})).toContain('swarm_read')
+    const ack = { intent: 'ack', text: 'adopted', confirms: 1 }
+    await expect(h.service.post(ack, actor)).rejects.toThrow()
+    await h.service.read({}, actor)
+    await h.service.post(ack, actor)
+    expect(await h.service.resourceGuard(child, 'write', {})).toBeUndefined()
+    await h.service.control({ action: 'pause', member: 'worker-a' }, boss)
+    expect(await h.service.resourceGuard(child, 'write', {})).toContain('暂停')
+    await h.service.handleSubagentEnd({ id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '【待命】' }] })
+    await h.service.control({ action: 'resume', member: 'worker-a' }, boss)
+    expect(await h.service.resourceGuard(child, 'write', {})).toBeUndefined()
+    await h.service.handleSubagentEnd({ id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'first' }] })
+    await h.service.control({ action: 'continue', instructions: 'fix', member: 'worker-a' }, boss)
+    expect(h.host.subagents.started).toHaveLength(3)
+    const stop = h.service.control({ action: 'stop', member: 'worker-a' }, boss)
+    await waitFor(() => h.host.subagents.interrupts.length === 1)
+    await h.service.handleSubagentEnd({ id, stopReason: 'aborted' })
+    await expect(stop).resolves.toMatchObject({ ok: true })
+  })
+
+  it('records tokens only for the current member and wakes for a declared downstream dependency', async () => {
+    const send = vi.fn().mockResolvedValue('ok')
+    const { h, boss } = await delegate(send)
+    await h.service.start({ title: 'Test', goal: 'Run', workers: WORKERS.map(w => ({ ...w, notifyOnFinish: true })) }, boss)
+    const id = activationChild(h, 'worker-a')
+    h.service.recordUsage(id, { inputTokens: 11, outputTokens: 5, cacheReadTokens: 90, workbuddyCredits: 0.2 })
+    await waitFor(async () => !!ready(await snapshot(h)).members.find(m => m.sessionId === id)?.usage)
+    expect(ready(await snapshot(h)).members.find(m => m.sessionId === id)?.usage).toEqual({
+      input: 11, cached: 90, output: 5, credits: 0.2, steps: 1, wakes: 0,
+    })
+    await h.service.handleSubagentEnd({ id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'x'.repeat(9000) }] })
+    expect(send).toHaveBeenCalledOnce()
+    expect((await h.service.read({}, boss)).messages[0]?.truncated).toBe(true)
+    await h.service.handleSubagentEnd({ id: activationChild(h, 'worker-b'), stopReason: 'completed' })
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('delivers exactly one successful review after an earlier failed review warning', async () => {
+    const { h, id, boss } = await delegate(vi.fn().mockResolvedValue('ok'))
+    const steer = vi.fn()
+    Object.assign(h.host.root, { steer })
+    await h.service.start({ title: 'Test', goal: 'Run', workers: [WORKERS[0]!] }, boss)
+    await h.service.handleSubagentEnd({ id, stopReason: 'interrupted' })
+    expect(steer.mock.calls[0]![0].content[0].text).toContain('未完成有效初审')
+    steer.mockClear()
+    await h.service.handleSubagentStart({ id })
+    await h.service.handleSubagentEnd({ id: activationChild(h,'worker-a'), stopReason: 'completed' })
+    const report = { id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'review' }] }
+    await h.service.handleSubagentEnd(report)
+    await h.service.handleSubagentEnd(report)
+    expect(steer).toHaveBeenCalledOnce()
+    expect(steer.mock.calls[0]![0].content[0].text).toContain('已提交初审')
+  })
+
   it('prevents a supervisor with a stale permission scope from spawning another batch', async () => {
     const { h, boss, id } = await delegate()
     Object.assign(boss.agent, { session: { id } })

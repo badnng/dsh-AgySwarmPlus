@@ -42,6 +42,7 @@ const GROUP_TITLE_KEYS: Record<Exclude<GroupId, 'other'>, 'members.working' | 'm
 }
 
 interface MemberRowProps {
+  control?: MembersViewProps['control']
   readonly member: SwarmMember
   readonly isCoordinator: boolean
   readonly isYou: boolean
@@ -55,7 +56,7 @@ interface MemberRowProps {
 
 /** One member row: bee tile, identity, status, task/model, unread, actions. */
 function MemberRow({
-  member,
+  member, control,
   isCoordinator,
   isYou,
   isFocused,
@@ -66,7 +67,23 @@ function MemberRow({
   onOpenMemberAside,
 }: MemberRowProps): ReactNode {
   const role = memberRoleLabel(member, t, isCoordinator)
-  const status = memberStatusLabel(member.status, t)
+  const zh = locale.startsWith('zh')
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState('')
+  const status = member.paused ? (zh ? '已暂停' : 'Paused') : memberStatusLabel(member.status, t)
+  const act = async (action: string) => {
+    if (!control || busy) return
+    if (action === 'stop' && !window.confirm((zh ? '停止执行成员 ' : 'Stop worker ') + member.name + '?')) return
+    const instructions = ['continue','redirect','handoff'].includes(action)
+      ? window.prompt(zh ? '填写本次任务要求和写入范围' : 'Enter task instructions and write scope')?.trim() : undefined
+    if (['continue','redirect','handoff'].includes(action) && !instructions) return
+    if (action === 'handoff' && !window.confirm(zh ? '将引用原会话，中断当前成员并启动同模型新会话接手。继续吗？' : 'Reference and interrupt this worker, then launch a replacement on the same model?')) return
+    setBusy(true)
+    setFailure('')
+    try { await control(member.name, action, instructions) }
+    catch (error) { setFailure(error instanceof Error ? error.message : String(error)) }
+    finally { setBusy(false) }
+  }
   const model = shortModel(member.model)
   const relative = formatRelative(member.lastActiveAt, now, locale)
   const lastActiveTitle = formatDateTime(member.lastActiveAt, locale, now)
@@ -113,6 +130,24 @@ function MemberRow({
             {relative}
           </span>
         </div>
+        {member.usage && <div className={css.task}>
+          {zh ? '输入 / 缓存 / 输出' : 'Input / cache / output'} · {[member.usage.input, member.usage.cached, member.usage.output].map(n => n.toLocaleString()).join(' / ')}
+          {' · '}{member.usage.steps}{zh ? ' 步' : ' steps'} · {member.usage.wakes}{zh ? ' 次通知' : ' notices'}
+          {member.usage.credits !== undefined && ' · ' + member.usage.credits.toFixed(2) + ' credits'}
+        </div>}
+        {control && !isCoordinator && member.name !== 'swarm-leader' && hasSession && (
+          <div className={css.controls}>
+            {(member.status === 'done' ? [['continue', zh ? '继续任务' : 'Continue']] :
+              ['working','waiting'].includes(member.status) ? [
+                member.paused ? ['resume', zh ? '恢复' : 'Resume'] : ['pause', zh ? '暂停' : 'Pause'],
+                ['redirect', zh ? '调整要求' : 'Redirect'],
+                ...member.paused ? [] : [['handoff', zh ? '交接' : 'Hand off']],
+                ['stop', zh ? '停止' : 'Stop'],
+              ] : []).map(([action, label]) =>
+              <button key={action} disabled={busy} type="button" onClick={() => void act(action!)}>{label}</button>)}
+            {failure && <span role="alert" className={css.errorText}>{failure}</span>}
+          </div>
+        )}
         {member.task.trim() !== '' && (
           <p className={css.task} title={member.task}>{member.task}</p>
         )}
@@ -169,7 +204,7 @@ function MemberRow({
 
 /** Members and their lifecycle groups. */
 export function MembersView({
-  members,
+  members, control,
   viewer,
   t,
   locale,
@@ -263,6 +298,7 @@ export function MembersView({
     <MemberRow
       key={member.id}
       member={member}
+      control={control}
       isCoordinator={isCoordinator}
       isYou={isYou(member, isCoordinator)}
       isFocused={focusMember === member.name}

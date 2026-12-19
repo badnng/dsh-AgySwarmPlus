@@ -86,7 +86,8 @@ export declare class SwarmSessionStore {
      * against DSH's current catalog before writing; errors reject with the
      * Host's message.
      */
-    saveSettings(roles: SwarmRoleRoutes): Promise<SwarmSettingsResponse>;
+    control(swarmId: string, member: string, action: string, instructions?: string): Promise<void>;
+    saveSettings(roles: SwarmRoleRoutes, options?: import('../shared/protocol.ts').TeamOptions): Promise<SwarmSettingsResponse>;
     private settingsRequest;
     private setState;
     private stop;

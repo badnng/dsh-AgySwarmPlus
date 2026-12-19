@@ -50,6 +50,7 @@ import {
   type SwarmMemberStatus,
   type SwarmMessage,
   type SwarmMessageKind,
+  type TeamOptions, type SwarmRoleRoutes, type SwarmUsage, POST_INTENTS,
   type SwarmPhase,
   type SwarmPlan,
   type SwarmRunStatus,
@@ -110,8 +111,11 @@ interface SessionIndexFile {
 export type SwarmMemberRecord = Omit<SwarmMember, 'unread'>
 
 /** Contents of `meta.json`. `rootCwd` stays on disk only; never sent to the browser. */
+export type TeamConfig = Omit<TeamOptions, 'presets'> & { preset?: string; roles?: SwarmRoleRoutes }
 export interface SwarmMetaFile {
+  team?: TeamConfig
   finalReview?: string
+  reviewRestartSeq?: number
   /** Board posts that were also the author's final answer, stored only once. */
   resultPostSeqs?: number[]
   delegation?: { avoidModel: string; replacement: SwarmModelRoute }
@@ -150,6 +154,7 @@ export type SwarmResolution =
 
 /** Input for {@link SwarmStore.createSwarm}. */
 export interface CreateSwarmInput {
+  readonly team?: TeamConfig
   readonly delegation?: SwarmMetaFile['delegation']
   readonly rootSessionId: string
   readonly rootCwd?: string | undefined
@@ -171,6 +176,12 @@ export interface SwarmStoreOptions {
 
 /** Patch accepted by {@link SwarmTx.updateMember}. */
 export interface MemberPatch {
+  usage?: SwarmUsage
+  paused?: boolean
+  notifyOnFinish?: boolean
+  controlSeq?: number
+  confirmedSeq?: number
+  deliveredSeq?: number
   sessionId?: string
   model?: string
   role?: string
@@ -186,6 +197,9 @@ export interface MemberPatch {
 
 /** Message input for {@link SwarmTx.appendMessage} (seq/time assigned by the store). */
 export interface AppendMessageInput {
+  intent?: SwarmMessage['intent']
+  temp?: SwarmMessage['temp']
+  truncated?: boolean
   agent: string
   to: readonly string[]
   broadcast: boolean
@@ -462,6 +476,17 @@ function parseMember(raw: unknown): SwarmMemberRecord | undefined {
   if (typeof raw.threadId === 'string' && raw.threadId.length > 0) member.threadId = raw.threadId
   if (typeof raw.sessionId === 'string' && raw.sessionId.length > 0) member.sessionId = raw.sessionId
   if (typeof raw.model === 'string' && raw.model.length > 0) member.model = raw.model
+  if (raw.paused === true) member.paused = true
+  if (raw.notifyOnFinish === true) member.notifyOnFinish = true
+  if (isInteger(raw.controlSeq)) member.controlSeq = raw.controlSeq
+  if (isInteger(raw.deliveredSeq)) member.deliveredSeq = raw.deliveredSeq
+  if (isInteger(raw.confirmedSeq)) member.confirmedSeq = raw.confirmedSeq
+  if (isRecord(raw.usage)) {
+    const number = (value: unknown) => isFiniteNumber(value) && value >= 0 ? value : 0
+    const u = raw.usage
+    member.usage = { input: number(u.input), cached: number(u.cached), output: number(u.output),
+      steps: number(u.steps), wakes: number(u.wakes), ...(isFiniteNumber(u.credits) ? { credits: u.credits } : {}) }
+  }
   if (raw.isCoordinator === true) member.isCoordinator = true
   if (typeof raw.error === 'string' && raw.error.length > 0) member.error = raw.error.slice(0, 500)
   return member
@@ -478,6 +503,10 @@ function parseMessage(raw: unknown): SwarmMessage | undefined {
   if (!isFiniteNumber(raw.time)) return undefined
   if (!isMessageKind(raw.kind)) return undefined
   return {
+    ...(typeof raw.intent === 'string' && POST_INTENTS.some(i => i === raw.intent) ? { intent: raw.intent as SwarmMessage['intent'] } : {}),
+    ...(isRecord(raw.temp) && typeof raw.temp.id === 'string' && typeof raw.temp.action === 'string'
+      ? { temp: { id: raw.temp.id, action: raw.temp.action as NonNullable<SwarmMessage['temp']>['action'], ...(typeof raw.temp.path === 'string' ? { path: raw.temp.path } : {}) } } : {}),
+    ...(raw.truncated === true ? { truncated: true } : {}),
     seq: raw.seq,
     agent: raw.agent,
     to: [...raw.to] as string[],
@@ -592,6 +621,7 @@ function parseMeta(raw: unknown, location: SwarmLocation): SwarmMetaFile | undef
     sessionId: location.rootSessionId,
   }
   const meta: SwarmMetaFile = {
+    ...(isInteger(raw.reviewRestartSeq) ? { reviewRestartSeq: raw.reviewRestartSeq } : {}),
     ...(typeof raw.finalReview === 'string' ? { finalReview: raw.finalReview } : {}),
     ...(Array.isArray(raw.resultPostSeqs) ? { resultPostSeqs: raw.resultPostSeqs.filter(Number.isSafeInteger) } : {}),
     version: 1,
@@ -610,6 +640,10 @@ function parseMeta(raw: unknown, location: SwarmLocation): SwarmMetaFile | undef
     plan,
     coordinator,
     screenshots,
+  }
+  if (isRecord(raw.team)) {
+    if (raw.team.roles !== undefined && (!isRecord(raw.team.roles) || !Object.values(raw.team.roles).every(isSwarmModelRoute))) return
+    meta.team = raw.team
   }
   if (isRecord(raw.delegation) && typeof raw.delegation.avoidModel === 'string' && isSwarmModelRoute(raw.delegation.replacement)) {
     meta.delegation = { avoidModel: raw.delegation.avoidModel, replacement: raw.delegation.replacement }
@@ -644,6 +678,9 @@ class Transaction implements SwarmTx {
       text: input.text,
       time: this.now,
       kind: input.kind,
+      ...(input.intent ? { intent: input.intent } : {}),
+      ...(input.temp ? { temp: input.temp } : {}),
+      ...(input.truncated ? { truncated: true } : {}),
     }
     this.state.messages.push(message)
     this.state.meta.head = seq
@@ -658,6 +695,12 @@ class Transaction implements SwarmTx {
     if (index < 0) return undefined
     const current = this.state.members[index]!
     const next: { -readonly [K in keyof SwarmMemberRecord]: SwarmMemberRecord[K] } = { ...current }
+    if (patch.paused !== undefined) next.paused = patch.paused
+    if (patch.controlSeq !== undefined) next.controlSeq = patch.controlSeq
+    if (patch.deliveredSeq !== undefined) next.deliveredSeq = patch.deliveredSeq
+    if (patch.confirmedSeq !== undefined) next.confirmedSeq = patch.confirmedSeq
+    if (patch.notifyOnFinish !== undefined) next.notifyOnFinish = patch.notifyOnFinish
+    if (patch.usage !== undefined) next.usage = patch.usage
     if (patch.sessionId !== undefined) next.sessionId = patch.sessionId
     if (patch.model !== undefined) next.model = patch.model
     if (patch.role !== undefined) next.role = patch.role
@@ -1180,6 +1223,7 @@ export class SwarmStore {
       head: 0,
       channels,
       plan: input.plan,
+      team: input.team,
       delegation: input.delegation,
       coordinator,
       screenshots: [],

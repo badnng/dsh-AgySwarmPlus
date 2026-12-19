@@ -89,9 +89,9 @@ export function makeSwarmTools(service: SwarmService): ReturnType<typeof defineT
   const start = defineTool({
     name: 'swarm_start',
     description: [
-      '开启 /swarm 时，当前会话 lead 只提交 title、goal、instructions（用户要求、约束与验收标准），省略 workers，创建独立 swarm-leader。stage=delegated 只代表负责人已启动。当前会话无其他工作就结束本轮，等待自动唤醒。',
+      '用户指名 Hive 团队模板时，用 preset 指定原名并省略 workers。开启 /swarm 时，当前会话 lead 提交 title、goal、instructions（用户要求、约束与验收标准），省略 workers，创建独立 swarm-leader。stage=delegated 只代表负责人已启动。当前会话无其他工作就结束本轮，等待自动唤醒。',
       '由 swarm-leader 自行分配角色并再次调用 swarm_start，提供 title、goal、workers，启动下属或追加返工批次，stage=dispatched。不可重用名称，不可另建团队。模型排除要求自动继承。普通成员无权派工。',
-      '成员使用 swarm_post 向 swarm-leader 汇报，使用 swarm_read 读取回报。swarm-leader 独立初审，最后用最终回复提交初审报告给当前会话负责人终审。',
+      '禁止在派工中要求完工再发 swarm_post，最终回复自动提交。使用 swarm_read 读取结果和成员状态。swarm-leader 独立初审，最后用最终回复提交初审报告给当前会话负责人终审。',
       '开启 /swarm 后只按 Hive 角色配置分配，未配置则按 Hive 的继承规则，忽略 workers[].model。替补仅用 swarm_models 核对，禁止按普通子代理白名单筛选。普通模式按「workers[].model 显式覆盖 → Hive 设置里的角色模型与推理档位（researcher/implementer/verifier/reviewer/scribe/general）→ 继承 lead」解析；模型列表、供应商与可选推理档位始终来自 DSH 自己的模型设置。',
       '用户要求避免某个模型时，先询问“替补用哪个模型？思考强度用哪一档（可选模型默认）？”已明确的项无需重复问。等用户确认后，本任务每次 swarm_start 均传 avoidModel 和 replacement，不得猜测、改角色、修改 Hive 或统一切换模型。其他角色沿用 Hive 配置。',
       '分工后没有独立工作就结束本轮输出，负责人 swarm-leader 用【待命】表示暂停，禁止靠反复查看目录、统计文件数或运行 sleep 等待。返回 JSON：swarmId、head、各 worker 的状态/sessionId/model/error，以及 started/failed 计数。启动失败的 worker 会标记为 failed 并写入系统消息，其余成员继续运行。',
@@ -100,6 +100,7 @@ export function makeSwarmTools(service: SwarmService): ReturnType<typeof defineT
     parameters: {
       title: { type: 'string', required: true, description: 'swarm 标题（简短，4–8 个词为宜，≤160 字符）' },
       goal: { type: 'string', required: true, description: '一句话目标（单行，12–20 个词为宜，≤600 字符）' },
+      preset: { type: 'string', description: '用户点名的 Hive 团队模板名称。仅根会话传入，整队使用该模板的角色模型和思考强度。' },
       avoidModel: { type: 'string', description: '避免的模型 ID，例如 kimi-k3.1-pro，跨供应商匹配。以 Hive 角色为准，忽略 workers[].model。' },
       replacement: {
         ...MODEL_PARAMETER,
@@ -115,6 +116,7 @@ export function makeSwarmTools(service: SwarmService): ReturnType<typeof defineT
           additionalProperties: false,
           properties: {
             name: { type: 'string', required: true, description: 'worker 名称：^[a-z][a-z0-9-]{0,31}$，不能是 lead，且不可重复' },
+            notifyOnFinish: { type: 'boolean', description: '仅当此成员完成后需要提前派发后续任务时设为 true。' },
             task: { type: 'string', required: true, description: '该 worker 的完整、自包含任务说明（目标、范围、交付物、验收标准）' },
             role: { type: 'string', description: 'swarm-leader 派工时必填角色标签。推荐角色键：researcher（检索/研究）、implementer（修改代码/实现）、verifier（验证/测试）、reviewer（评审）、scribe（记录/整理）、general；也可写自定义标签（如“调查员”“修复”），按别名匹配角色模型，未匹配时用 general 模型。默认 worker' },
             model: MODEL_PARAMETER,
@@ -145,11 +147,18 @@ export function makeSwarmTools(service: SwarmService): ReturnType<typeof defineT
       '在当前 swarm 的看板上发布一条消息（kind=post）。lead 与当前 swarm 的 worker 都可以调用；非成员会被拒绝。',
       '收件人解析：to 可传名字或名字数组（如 "lead"、"worker-a" 或 ["lead","worker-a"]），文本中的 @lead / @worker-a / @all 也会被解析；all 或 @all 表示广播给除自己外的所有成员。未知收件人会报错并列出合法成员。',
       'text 会去除首尾空白；不能为空，也不能超过 maxMessageChars（默认 8000）；超限请精简后重试，不会被截断。channel 可选（默认 main；新频道会自动加入 swarm 的频道列表）。',
-      '定向发给 swarm-leader 会唤醒负责人，负责人定向发给 lead 会唤醒主会话。普通进度无需 @，只有需要处理时才定向发消息。用途：汇报进度、发现、阻塞、向 lead 提问或向同伴交代接口；保持简洁、信息密度高。此工具只能发布普通 post，不能发布系统消息或 result。',
+      '必须标明 intent。普通进度、回执仅入板，完工仅用最终回复。仅有决策或严重异常时联系 lead。用途：汇报进度、发现、阻塞、向 lead 提问或向同伴交代接口；保持简洁、信息密度高。此工具只能发布普通 post，不能发布系统消息或 result。',
       '返回 JSON：{ok, seq, head, to, broadcast, channel}。',
     ].join('\n'),
     host: 'independent',
     parameters: {
+      intent: { type: 'string', required: true, description: 'progress 进度、ack 回执、finding 发现、milestone 里程碑、coordination 协调、blocker 阻塞、decision 决策、critical 严重告警、control 负责人控制指令。' },
+      confirms: { type: 'integer', description: '仅 ack 用，确认已落实的控制消息 seq' },
+      temp: { type: 'object', additionalProperties: false, properties: {
+        id: { type: 'string', required: true, description: '团队内唯一登记 ID，更新时沿用' },
+        action: { type: 'string', required: true, description: 'create、clean、retain 或 failed' },
+        path: { type: 'string', description: '创建时必填，备注另写到 text' },
+      } },
       text: { type: 'string', required: true, description: '消息正文（非空，≤maxMessageChars；建议简洁、可执行）' },
       to: {
         oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
@@ -282,5 +291,19 @@ export function makeSwarmTools(service: SwarmService): ReturnType<typeof defineT
       return JSON.stringify(await service.switchModel(args, toolExec(exec, 'swarm_switch_model')))
     },
   })
-  return [start, post, read, update, stop, wait, models, switchModel]
+  const control = defineTool({
+    name: 'swarm_control',
+    description: '仅两级负责人管理执行成员。pause 暂停、resume 恢复、stop 中断并等待退出、redirect 改变执行约束、continue 复用已完成成员返工。仅 lead 可用 handoff 将工作交给同模型新会话。换模请用 swarm_switch_model。',
+    host: 'independent',
+    parameters: {
+      member: { type: 'string', required: true, description: '执行成员短名' },
+      action: { type: 'string', required: true, description: 'pause / resume / stop / redirect / continue / handoff' },
+      instructions: { type: 'string', description: 'redirect、continue 必填，说明新约束或返工要求' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      return JSON.stringify(await service.control(args, toolExec(exec, 'swarm_control')))
+    },
+  })
+  return [start, post, read, update, stop, wait, models, switchModel, control]
 }

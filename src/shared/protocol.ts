@@ -67,6 +67,12 @@ export type SwarmMessageKind = 'post' | 'result' | 'system'
 
 /** One participant, including the coordinator (`isCoordinator: true`, name `lead`). */
 export interface SwarmMember {
+  readonly paused?: boolean
+  readonly notifyOnFinish?: boolean
+  readonly usage?: SwarmUsage
+  readonly controlSeq?: number
+  readonly confirmedSeq?: number
+  readonly deliveredSeq?: number
   /** Stable member id; equal to `name` in protocol v1. */
   readonly id: string
   /** Model-facing and display name. */
@@ -98,7 +104,25 @@ export interface SwarmMember {
 }
 
 /** One append-only board message. */
+export const POST_INTENTS = ['progress','ack','finding','milestone','coordination','blocker','decision','critical','control'] as const
+export type PostIntent = typeof POST_INTENTS[number]
+export interface SwarmUsage {
+  input: number
+  cached: number
+  output: number
+  steps: number
+  credits?: number
+  wakes: number
+}
+export interface TempEntry {
+  action: 'create' | 'clean' | 'retain' | 'failed'
+  id: string
+  path?: string
+}
 export interface SwarmMessage {
+  readonly intent?: PostIntent
+  readonly temp?: TempEntry
+  readonly truncated?: boolean
   /** Monotonic sequence within the swarm, starting at 1. */
   readonly seq: number
   /** Sender name; `lead` for the coordinator. */
@@ -218,6 +242,8 @@ export interface SwarmDebug {
 
 /** The current swarm's complete state, returned in full or delta mode. */
 export interface SwarmSnapshotReady {
+  readonly preset?: string
+  readonly tempRecords?: { id: string; action: TempEntry['action']; agent: string }[]
   readonly state: 'ready'
   readonly protocol: number
   /**
@@ -364,7 +390,16 @@ export interface SwarmModelRoute {
 export type SwarmRoleRoutes = Partial<Record<SwarmRoleKey, SwarmModelRoute>>
 
 /** Persisted per-profile role-model settings (`<dataDir>/<profile>/swarm-settings.json`). */
-export interface SwarmSettingsFile {
+export interface TeamPreset { name: string; roles: SwarmRoleRoutes }
+export interface TeamOptions {
+  presets?: TeamPreset[]
+  communication?: 'economy' | 'balanced' | 'realtime'
+  mergeSeconds?: number
+  tempDir?: string
+  trackUsage?: boolean
+  reuseMembers?: boolean
+}
+export interface SwarmSettingsFile extends TeamOptions {
   readonly version: 1
   readonly roles: SwarmRoleRoutes
   readonly updatedAt?: number
@@ -418,7 +453,7 @@ export interface SwarmSettingsResponse {
   readonly ok: true
   readonly state: 'ready'
   readonly sessionId: string
-  readonly settings: {
+  readonly settings: TeamOptions & {
     readonly roles: SwarmRoleRoutes
     readonly updatedAt?: number
   }
@@ -431,7 +466,7 @@ export interface SwarmSettingsResponse {
 }
 
 /** Request body of PUT `/api/dsh-swarm/settings`. */
-export interface SwarmSettingsSaveRequest {
+export interface SwarmSettingsSaveRequest extends TeamOptions {
   readonly roles: SwarmRoleRoutes
 }
 

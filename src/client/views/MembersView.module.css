@@ -487,3 +487,16 @@
     transition: none;
   }
 }
+
+.controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.controls button {
+  font: inherit;
+  font-size: 11px;
+  color: var(--sw-fg);
+  background: var(--sw-card);
+  padding: 3px 8px;
+  border: 1px solid var(--sw-card-border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.controls button:disabled { opacity: .55; }

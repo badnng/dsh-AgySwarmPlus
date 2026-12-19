@@ -240,7 +240,7 @@ describe('apply() wiring', () => {
     const ctx = new FakeCtx(runtime)
     apply(ctx as never, { dataDir: join(dir, 'data'), maxWorkers: 4, devMode: false })
 
-    expect([...ctx.registeredTools.keys()]).toEqual(['swarm_start', 'swarm_post', 'swarm_read', 'swarm_update', 'swarm_stop', 'swarm_wait', 'swarm_models', 'swarm_switch_model'])
+    expect([...ctx.registeredTools.keys()]).toEqual(['swarm_start', 'swarm_post', 'swarm_read', 'swarm_update', 'swarm_stop', 'swarm_wait', 'swarm_models', 'swarm_switch_model', 'swarm_control'])
     expect(ctx.routes).toHaveLength(1)
     expect(ctx.routes[0]).toMatchObject({ kind: 'prefix', path: '/api/dsh-swarm', auth: 'required' })
     expect(typeof ctx.routes[0]!.handler).toBe('function')
@@ -264,7 +264,7 @@ describe('apply() wiring', () => {
     const runtime = new MiniRuntime(dir)
     const ctx = new FakeCtx(runtime, { webServer: false })
     apply(ctx as never, { dataDir: join(dir, 'data') })
-    expect([...ctx.registeredTools.keys()]).toEqual(['swarm_start', 'swarm_post', 'swarm_read', 'swarm_update', 'swarm_stop', 'swarm_wait', 'swarm_models', 'swarm_switch_model'])
+    expect([...ctx.registeredTools.keys()]).toEqual(['swarm_start', 'swarm_post', 'swarm_read', 'swarm_update', 'swarm_stop', 'swarm_wait', 'swarm_models', 'swarm_switch_model', 'swarm_control'])
     expect(ctx.routes).toHaveLength(0)
     expect(ctx.listeners.get('subagent/end')?.size ?? 0).toBe(1)
     ctx.unload()
@@ -334,7 +334,7 @@ describe('apply() wiring', () => {
     const runtime = new MiniRuntime(dir)
     const ctx = new FakeCtx(runtime, { commands: false, systemPrompt: false })
     expect(() => apply(ctx as never, { dataDir: join(dir, 'data') })).not.toThrow()
-    expect([...ctx.registeredTools.keys()]).toEqual(['swarm_start', 'swarm_post', 'swarm_read', 'swarm_update', 'swarm_stop', 'swarm_wait', 'swarm_models', 'swarm_switch_model'])
+    expect([...ctx.registeredTools.keys()]).toEqual(['swarm_start', 'swarm_post', 'swarm_read', 'swarm_update', 'swarm_stop', 'swarm_wait', 'swarm_models', 'swarm_switch_model', 'swarm_control'])
     ctx.unload()
   })
 
@@ -404,7 +404,7 @@ describe('tool definitions end-to-end', () => {
     const childA = start.workers[0].sessionId as string
     const childB = start.workers[1].sessionId as string
 
-    const posted = await call('swarm_post', { text: 'status @lead', channel: 'main' }, { id: childA })
+    const posted = await call('swarm_post', { intent: 'progress', text: 'status @lead', channel: 'main' }, { id: childA })
     expect(posted).toMatchObject({ ok: true, seq: 1, to: ['lead'], broadcast: false })
 
     expect(await call('swarm_wait', {}, runtime.root)).toMatchObject({ reason: 'message' })
@@ -412,10 +412,10 @@ describe('tool definitions end-to-end', () => {
     expect(reading.ok).toBe(true)
     expect(reading.messages.map((message: any) => [message.seq, message.agent, message.text])).toEqual([[1, 'worker-a', 'status @lead']])
 
-    const leadPost = await call('swarm_post', { text: 'please @worker-b review too', to: ['worker-a'] }, runtime.root)
+    const leadPost = await call('swarm_post', { intent: 'coordination', text: 'please @worker-b review too', to: ['worker-a'] }, runtime.root)
     expect(leadPost).toMatchObject({ seq: 2, to: ['worker-a', 'worker-b'], broadcast: false })
     // An explicit unknown recipient surfaces as a tool error message.
-    await expect(call('swarm_post', { text: 'x', to: ['ghost'] }, runtime.root)).rejects.toThrow(/未知收件人/)
+    await expect(call('swarm_post', { intent: 'progress', text: 'x', to: ['ghost'] }, runtime.root)).rejects.toThrow(/未知收件人/)
 
     const updated = await call('swarm_update', { title: 'Tool path v2', status: 'completed' }, runtime.root)
     expect(updated).toMatchObject({ ok: true, status: 'completed' })

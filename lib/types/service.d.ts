@@ -1,6 +1,6 @@
 import { type ContextFormed } from '@deepseek-ai/dsh-llm';
 import type { UserMessage } from '@deepseek-ai/dsh-llm/types';
-import { type SwarmCounts, type SwarmGraphResponse, type SwarmHistoryResponse, type SwarmMemberStatus, type SwarmMessage, type SwarmModelRoute, type SwarmRoleRoutes, type SwarmRunStatus, type SwarmSearchResponse, type SwarmSnapshotReady, type SwarmSnapshotResponse, type SwarmSnapshotUnchanged, type SwarmViewer } from './shared/protocol.ts';
+import { type SwarmCounts, type SwarmSettingsFile, type SwarmGraphResponse, type SwarmHistoryResponse, type SwarmMemberStatus, type SwarmMessage, type SwarmModelRoute, type SwarmRoleRoutes, type SwarmRunStatus, type SwarmSearchResponse, type SwarmSnapshotReady, type SwarmSnapshotResponse, type SwarmSnapshotUnchanged, type SwarmViewer } from './shared/protocol.ts';
 import type { ResolvedSwarmConfig } from './config.ts';
 import { SwarmStore, type SwarmLocation, type SwarmLoggerLike, type SwarmState, type ScreenshotFileRead } from './store.ts';
 /** Sender name used for local notices (`kind: 'system'`). */
@@ -172,6 +172,7 @@ export interface ToolExecLike {
     readonly signal: AbortSignal;
 }
 export interface StartWorkerInput {
+    notifyOnFinish?: boolean;
     name: string;
     task: string;
     role?: string;
@@ -193,7 +194,13 @@ export interface PhaseInput {
     index: number;
     total: number;
 }
+export interface ControlInput {
+    member: string;
+    action: string;
+    instructions?: string;
+}
 export interface StartSwarmInput {
+    preset?: string;
     avoidModel?: string;
     replacement?: StartWorkerInput['model'];
     title: string;
@@ -205,6 +212,13 @@ export interface StartSwarmInput {
     channels?: string[];
 }
 export interface PostSwarmInput {
+    intent?: string;
+    temp?: {
+        id: string;
+        action: string;
+        path?: string;
+    };
+    confirms?: number;
     text: string;
     to?: string | string[];
     channel?: string;
@@ -242,6 +256,7 @@ export interface SwarmWorkerOutcome {
     error?: string;
 }
 export interface SwarmStartResult {
+    preset?: string;
     stage?: 'delegated' | 'dispatched';
     ok: true;
     swarmId: string;
@@ -264,6 +279,7 @@ export interface SwarmPostResult {
     channel: string;
 }
 export interface SwarmReadResult {
+    team?: string[];
     ok: true;
     head: number;
     readThrough: number;
@@ -344,6 +360,7 @@ export interface SwarmServiceDeps {
     now?: () => number;
     /** Per-profile role-model settings (read lazily at each `swarm_start`). */
     settings?: {
+        teamSettings?(): Promise<SwarmSettingsFile>;
         roleRoutes(): Promise<SwarmRoleRoutes>;
         snapshot?(sessionId: string, rootSessionId: string): Promise<import('./shared/protocol.ts').SwarmSettingsResponse>;
     };
@@ -363,6 +380,9 @@ export declare class SwarmService {
     /** Child session id -> owning swarm + member name (fast path for events). */
     private readonly childSessions;
     private disposed;
+    private readonly requestedPreset;
+    observeRequest(id: string, text: string): void;
+    recordUsage(id: string, data?: Record<string, unknown>, wake?: boolean, deliveredSeq?: number): void;
     private readonly inboxListeners;
     handleInboxInserted(id: string, message?: UserMessage, agent?: AgentRef): void;
     isLiveMember(id: string): boolean;
@@ -397,6 +417,8 @@ export declare class SwarmService {
     /** `swarm_start`: create a swarm and launch real subagent workers in parallel. */
     models(exec: ToolExecLike): Promise<{
         source: string;
+        preset: string | undefined;
+        presets: string[] | undefined;
         roles: {
             [k: string]: string | SwarmModelRoute;
         };
@@ -416,21 +438,46 @@ export declare class SwarmService {
         route: SwarmModelRoute;
         retry?: boolean;
         instructions?: string;
-    }, exec: ToolExecLike): Promise<{
+    }, exec: ToolExecLike, expectedId?: string): Promise<{
         ok: boolean;
         retryOf: string;
         previousSessionId: string | undefined;
         reference: string;
         worker: SwarmWorkerOutcome;
     }>;
+    private readonly stopping;
     private stopForHandoff;
     private deliverReview;
     private notifyLead;
     private launchWorker;
     private checkDispatchScope;
     start(input: StartSwarmInput, exec: ToolExecLike): Promise<SwarmStartResult>;
+    controlFromWeb(rootId: string, swarmId: string, input: ControlInput): Promise<{
+        ok: boolean;
+        retryOf: string;
+        previousSessionId: string | undefined;
+        reference: string;
+        worker: SwarmWorkerOutcome;
+    } | SwarmPostResult | {
+        ok: boolean;
+        member: string;
+        action: string;
+    }>;
+    control(input: ControlInput, exec: ToolExecLike, expectedId?: string): Promise<{
+        ok: boolean;
+        retryOf: string;
+        previousSessionId: string | undefined;
+        reference: string;
+        worker: SwarmWorkerOutcome;
+    } | SwarmPostResult | {
+        ok: boolean;
+        member: string;
+        action: string;
+    }>;
     /** `swarm_post`: append one message to the board as the calling member. */
     post(input: PostSwarmInput, exec: ToolExecLike): Promise<SwarmPostResult>;
+    private readonly pendingNotices;
+    private queueNotice;
     /** Restore the same continuable session, even after DSH released its Agent. */
     private wakeSupervisor;
     /** Park the lead tool call without polling the model or consuming inbox cursors. */

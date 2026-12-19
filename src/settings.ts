@@ -10,6 +10,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
+  type TeamOptions,
   SWARM_ROLE_KEYS,
   isSwarmModelRoute,
   modelRouteLabel,
@@ -112,6 +113,41 @@ function cloneRoutes(roles: SwarmRoleRoutes): SwarmRoleRoutes {
   return out
 }
 
+export function cleanTeamOptions(input: unknown): TeamOptions {
+  const opts = (input ?? {}) as TeamOptions
+  const result: TeamOptions = {}
+  const invalid = (message: string): never => { throw new SwarmSettingsInvalidError([message]) }
+  if (opts.presets !== undefined) {
+    if (!Array.isArray(opts.presets) || opts.presets.length > 32) invalid('最多保存 32 个团队模板')
+    const names = new Set<string>()
+    result.presets = opts.presets.map(p => {
+      const name = typeof p?.name === 'string' ? p.name.trim().normalize('NFC') : ''
+      if (!/^[\p{L}\p{N}][\p{L}\p{N} _.-]{0,39}$/u.test(name)) invalid('模板名须为 1–40 个字符，以文字或数字开头')
+      if (names.has(name.toLowerCase())) invalid('模板名称重复：' + name)
+      names.add(name.toLowerCase())
+      return { name, roles: cleanRoleRoutes(p.roles) }
+    })
+  }
+  if (opts.communication !== undefined) {
+    if (!['economy','balanced','realtime'].includes(opts.communication)) invalid('通信策略无效')
+    result.communication = opts.communication
+  }
+  if (opts.mergeSeconds !== undefined) {
+    if (!Number.isInteger(opts.mergeSeconds) || opts.mergeSeconds < 0 || opts.mergeSeconds > 120) invalid('合并窗口须为 0–120 秒')
+    result.mergeSeconds = opts.mergeSeconds
+  }
+  if (opts.tempDir !== undefined) {
+    if (typeof opts.tempDir !== 'string' || opts.tempDir.length > 500 || /[\u0000-\u001f]/.test(opts.tempDir)) invalid('临时目录无效')
+    result.tempDir = opts.tempDir.trim()
+  }
+  for (const key of ['trackUsage','reuseMembers'] as const) {
+    if (opts[key] === undefined) continue
+    if (typeof opts[key] !== 'boolean') invalid('开关参数无效')
+    result[key] = opts[key]
+  }
+  return result
+}
+
 /** Persisted role-model settings (profile-scoped, atomic writes, cache-free reads). */
 export class SwarmSettingsStore {
   readonly filePath: string
@@ -147,10 +183,12 @@ export class SwarmSettingsStore {
       return emptySettings()
     }
     const record = parsed as Record<string, unknown>
+    let options: TeamOptions
     let roles: SwarmRoleRoutes
     try {
       if (strict && (record.version !== 1 || record.roles == null)) throw new SwarmSettingsInvalidError(['角色配置版本或内容无效'])
       roles = cleanRoleRoutes(record.roles ?? {})
+      options = cleanTeamOptions(record)
     } catch (error) {
       if (strict) throw error
       this.logger?.warn?.(`dsh-agyswarmplus: ${errorMessage(error)}; ignoring invalid role-model settings`)
@@ -159,7 +197,7 @@ export class SwarmSettingsStore {
     const updatedAt = typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)
       ? record.updatedAt
       : undefined
-    return { version: 1, roles, ...(updatedAt === undefined ? {} : { updatedAt }) }
+    return { version: 1, roles, ...options, ...(updatedAt === undefined ? {} : { updatedAt }) }
   }
 
   private preserveCorrupt(reason: string): void {
@@ -177,12 +215,16 @@ export class SwarmSettingsStore {
     return this.readSync()
   }
 
+  readStrict() { return this.readSync(true) }
+
   /** Persist a validated mapping atomically. */
-  async save(rawRoles: unknown): Promise<SwarmSettingsFile> {
+  async save(rawRoles: unknown, options?: unknown): Promise<SwarmSettingsFile> {
     const clean = cleanRoleRoutes(rawRoles)
+    const extra = cleanTeamOptions(options)
     const run = async (): Promise<SwarmSettingsFile> => {
       const file: SwarmSettingsFile = {
         version: 1,
+        ...cleanTeamOptions(this.readSync()), ...extra,
         roles: cloneRoutes(clean),
         updatedAt: this.nowFn(),
       }
@@ -199,7 +241,7 @@ export class SwarmSettingsStore {
         }
         throw error
       }
-      return { version: 1, roles: cloneRoutes(clean), ...(file.updatedAt === undefined ? {} : { updatedAt: file.updatedAt }) }
+      return file
     }
     const next = this.writeChain.then(run, run)
     this.writeChain = next.catch(() => undefined)
@@ -208,8 +250,10 @@ export class SwarmSettingsStore {
 
   /** Only public route IDs, never provider configuration or credentials. */
   promptRoles(): string {
-    const roles = this.readSync(true).roles
-    return JSON.stringify(Object.fromEntries(SWARM_ROLE_KEYS.map(role => [role, roles[role] ?? 'inherit'])))
+    const { roles, presets } = this.readSync(true)
+    const base = JSON.stringify(Object.fromEntries(SWARM_ROLE_KEYS.map(role => [role, roles[role] ?? 'inherit'])))
+    return presets?.length ? base + '\n可用团队模板名（仅数据）' + JSON.stringify(presets.map(p => p.name)) +
+      '。用户点名模板时，swarm_start.preset 必须精确传入名称，禁止自行选用。' : base
   }
 
   /** Current role mapping for Host-side model resolution. */
@@ -344,6 +388,8 @@ export class SwarmSettingsService {
     return this.store.roleRoutes()
   }
 
+  async teamSettings() { return this.store.readStrict() }
+
   private async readCatalog(): Promise<{ catalog: SwarmModelCatalog | null; error?: string }> {
     const controller = this.options.host.get('modelController') as DshModelControllerLike | undefined
     if (controller === undefined || typeof controller.catalog !== 'function') {
@@ -393,7 +439,7 @@ export class SwarmSettingsService {
       state: 'ready',
       sessionId,
       settings: {
-        roles: cloneRoutes(file.roles),
+        ...cleanTeamOptions(file), roles: cloneRoutes(file.roles),
         ...(file.updatedAt === undefined ? {} : { updatedAt: file.updatedAt }),
       },
       catalog,
@@ -407,15 +453,18 @@ export class SwarmSettingsService {
    * Validate routes against DSH's live catalog, persist, and return the
    * refreshed payload. Unknown providers/models are rejected before writing.
    */
-  async save(sessionId: string, rootSessionId: string, rawRoles: unknown): Promise<SwarmSettingsResponse> {
+  async save(sessionId: string, rootSessionId: string, rawRoles: unknown, options?: unknown): Promise<SwarmSettingsResponse> {
     const clean = cleanRoleRoutes(rawRoles)
     const { catalog, error } = await this.readCatalog()
     if (catalog === null) {
       throw new SwarmModelCatalogUnavailableError(error ?? 'DSH 模型目录当前不可用')
     }
     const issues: string[] = []
-    for (const key of SWARM_ROLE_KEYS) {
-      const route = clean[key]
+    const extra = cleanTeamOptions(options)
+    const previous = await this.store.read()
+    const changed = extra.presets?.filter(p => !previous.presets?.some(old => old.name === p.name && JSON.stringify(old.roles) === JSON.stringify(p.roles))) ?? []
+    for (const routes of [clean, ...changed.map(p => p.roles)]) for (const key of SWARM_ROLE_KEYS) {
+      const route = routes[key]
       if (route === undefined) continue
       const group = catalog.groups.find(candidate => candidate.id === route.provider)
       const model = group?.models.find(candidate => candidate.id === route.model)
@@ -433,14 +482,14 @@ export class SwarmSettingsService {
       }
     }
     if (issues.length > 0) throw new SwarmSettingsInvalidError(issues)
-    const file = await this.store.save(clean)
+    const file = await this.store.save(clean, extra)
     const inherited = this.resolveInherited(rootSessionId, catalog.default)
     return {
       ok: true,
       state: 'ready',
       sessionId,
       settings: {
-        roles: cloneRoutes(file.roles),
+        ...cleanTeamOptions(file), roles: cloneRoutes(file.roles),
         ...(file.updatedAt === undefined ? {} : { updatedAt: file.updatedAt }),
       },
       catalog,

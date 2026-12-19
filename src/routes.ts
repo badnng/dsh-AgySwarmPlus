@@ -1,5 +1,5 @@
 /**
- * Same-origin read-only HTTP routes for the Swarm Web UI.
+ * Same-origin HTTP routes for the Swarm Web UI.
  *
  * One `prefix` route at `/api/dsh-swarm` (registered with `auth: 'required'`)
  * handles `/snapshot`, `/history`, `/search`, `/graph`, `/screenshot`, and the
@@ -12,9 +12,9 @@
  *      session index and member roster, so an arbitrary session id cannot read
  *      another swarm and unknown ids receive `forbidden` with no data.
  *
- * Read endpoints accept only GET. Saving settings is the single write endpoint:
- * it additionally requires a same-origin check plus a custom
- * `x-dsh-swarm-action: save-settings` header (a cross-origin page cannot send
+ * Read endpoints accept only GET. PUT /settings and POST /control
+ * additionally require a same-origin check plus a custom
+ * `x-dsh-swarm-action` header (a cross-origin page cannot send
  * it without a CORS preflight, which this server does not grant). Every
  * response is `Cache-Control: no-store`; errors use
  * `{ok:false,error:{code,message}}`; no absolute paths, cwd, or env values are
@@ -45,7 +45,7 @@ export const MAX_HISTORY_PAGE = 500
 export const MAX_SEARCH_QUERY = 200
 
 /** Maximum request body accepted for PUT /settings. */
-export const MAX_SETTINGS_BODY_BYTES = 32 * 1024
+export const MAX_SETTINGS_BODY_BYTES = 128 * 1024
 
 const JSON_HEADERS = {
   'content-type': 'application/json; charset=utf-8',
@@ -194,6 +194,30 @@ export function makeSwarmRoute(
     const pathname = url.pathname
     const params = url.searchParams
     const isSettingsPath = pathname === `${SWARM_API_PREFIX}/settings`
+    if (pathname === SWARM_API_PREFIX + '/control') {
+      if (req.method !== 'POST') return sendError(res, 405, 'method-not-allowed', 'POST required')
+      if (!isSameOrigin(req) || req.headers['x-dsh-swarm-action'] !== 'control' ||
+        !String(req.headers['content-type']).toLowerCase().startsWith('application/json')) {
+        return sendError(res, 403, 'forbidden', 'Same-origin control request required')
+      }
+      const session = readSessionParam(params)
+      if (!session.ok) return sendError(res, 400, 'invalid-parameter', session.message)
+      const access = await service.access(session.sessionId)
+      if (access.state !== 'ready' || access.location.rootSessionId !== session.sessionId) {
+        return sendError(res, 403, 'forbidden', 'Only the root session can manage workers')
+      }
+      const parsed = await readJsonBody(req, 20000)
+      if (!parsed.ok) return sendError(res, parsed.status, parsed.code, parsed.message)
+      const input = parsed.value as import('./service.ts').ControlInput & { swarmId: string }
+      if (typeof input?.swarmId !== 'string' || typeof input.member !== 'string' || typeof input.action !== 'string') {
+        return sendError(res, 400, 'invalid-parameter', 'Member, swarmId and action required')
+      }
+      try {
+        return sendJson(res, 200, await service.controlFromWeb(session.sessionId, input.swarmId, input))
+      } catch (error) {
+        return sendError(res, 409, 'conflict', error instanceof Error ? error.message : 'Control failed')
+      }
+    }
     const isModePath = pathname === `${SWARM_API_PREFIX}/mode`
     if (req.method !== 'GET' && !(isSettingsPath && req.method === 'PUT')) {
       sendError(res, 405, 'method-not-allowed', isSettingsPath ? 'Only GET and PUT are supported' : 'Only GET is supported', {
@@ -270,7 +294,7 @@ export function makeSwarmRoute(
         return sendError(res, 400, 'invalid-parameter', 'roles 是必填字段')
       }
       try {
-        const body = await settings.save(session.sessionId, rootSessionId, rawRoles)
+        const body = await settings.save(session.sessionId, rootSessionId, rawRoles, parsed.value)
         sendJson(res, 200, body)
       } catch (error) {
         if (error instanceof SwarmSettingsInvalidError) {

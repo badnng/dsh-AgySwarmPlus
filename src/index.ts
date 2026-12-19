@@ -144,7 +144,7 @@ export function apply(ctx: Context, config: SwarmConfig = {}): void {
     }
   }, 'dsh-agyswarmplus: events')
 
-  // Read-only browser API, mounted only when the optional web server exists.
+  // Owner-only browser API, mounted only when the optional web server exists.
   // `auth: 'required'` plus the handler's owner check are the authorization
   // boundary; session scoping happens in SwarmService.access().
   ctx.inject(['webServer'], (webCtx) => {
@@ -240,6 +240,7 @@ export type {
   AgentRef,
   AgentsRegistryLike,
   ContentTextBlockLike,
+  ControlInput,
   PostSwarmInput,
   ReadSwarmInput,
   ReadyAccess,

@@ -6,7 +6,7 @@
  * catalog and the active session's own model selection. Only the role ->
  * provider/model mapping is persisted (in `<profileRoot>/swarm-settings.json`).
  */
-import { type SwarmModelCatalog, type SwarmRoleRoutes, type SwarmSettingsFile, type SwarmSettingsResponse } from './shared/protocol.ts';
+import { type TeamOptions, type SwarmModelCatalog, type SwarmRoleRoutes, type SwarmSettingsFile, type SwarmSettingsResponse } from './shared/protocol.ts';
 import { type SwarmLoggerLike } from './store.ts';
 /** File name under `<dataDir>/<profileKey>/`. */
 export declare const SETTINGS_FILE_NAME = "swarm-settings.json";
@@ -21,6 +21,7 @@ export declare class SwarmModelCatalogUnavailableError extends Error {
 }
 /** Validate and normalize the raw `roles` payload without touching disk. */
 export declare function cleanRoleRoutes(raw: unknown): SwarmRoleRoutes;
+export declare function cleanTeamOptions(input: unknown): TeamOptions;
 /** Persisted role-model settings (profile-scoped, atomic writes, cache-free reads). */
 export declare class SwarmSettingsStore {
     private readonly config;
@@ -40,8 +41,9 @@ export declare class SwarmSettingsStore {
     private preserveCorrupt;
     /** Read the current mapping; a missing file means every role inherits the lead. */
     read(): Promise<SwarmSettingsFile>;
+    readStrict(): SwarmSettingsFile;
     /** Persist a validated mapping atomically. */
-    save(rawRoles: unknown): Promise<SwarmSettingsFile>;
+    save(rawRoles: unknown, options?: unknown): Promise<SwarmSettingsFile>;
     /** Only public route IDs, never provider configuration or credentials. */
     promptRoles(): string;
     /** Current role mapping for Host-side model resolution. */
@@ -70,6 +72,7 @@ export declare class SwarmSettingsService {
     });
     /** Current role mapping (for `SwarmService`). */
     roleRoutes(): Promise<SwarmRoleRoutes>;
+    teamSettings(): Promise<SwarmSettingsFile>;
     private readCatalog;
     private resolveInherited;
     /** Build the full settings payload for one accessible session/root. */
@@ -78,7 +81,7 @@ export declare class SwarmSettingsService {
      * Validate routes against DSH's live catalog, persist, and return the
      * refreshed payload. Unknown providers/models are rejected before writing.
      */
-    save(sessionId: string, rootSessionId: string, rawRoles: unknown): Promise<SwarmSettingsResponse>;
+    save(sessionId: string, rootSessionId: string, rawRoles: unknown, options?: unknown): Promise<SwarmSettingsResponse>;
 }
 /** Structural subset used by `SwarmService` to resolve a worker's role model. */
 export interface RoleModelResolver {

@@ -6,7 +6,7 @@ import type { AgentRef, SwarmContextLike } from './service.ts'
 export const RESOURCE_POLICY = [
   '构建和验证沿用项目配置、用户环境变量与工具默认缓存。先查现有缓存是否可读写，复用可用依赖，不改全局配置。',
   '权限不足、缓存锁不可写或空间不足时停止该操作，向上级报告失败路径、操作和所需权限。不得反复重试、绕过沙箱、擅自镜像项目或重建大型缓存。由 lead 决定在自身授权范围内接手或询问用户。',
-  '创建临时文件前核对目标卷和临时卷可用空间及预计用量，使用当前执行环境的临时目录和本任务独有子目录。大型临时目录用 swarm_post 在 swarm-temp 频道逐个登记，正文为「创建 路径」。结束前只清理本次创建且已不用的临时文件，再发「清理 原路径」。保留交付物与共享缓存，报告残留。',
+  '创建临时文件前核对目标卷和临时卷可用空间及预计用量，交付素材优先放在工作区交付目录，临时文件使用允许范围内的任务专属目录。用 swarm_post 的 temp={id,action:"create",path} 登记，intent=progress。确认所有写者停用后只清理本次文件，以原 id 上报 clean、retain 或 failed。保留交付物与共享缓存，报告残留。',
 ].join('\n')
 
 const ranks = { 'read-only': 0, 'workspace-write': 1, 'danger-full-access': 2 }
@@ -84,10 +84,11 @@ export async function preflight(command: string, cwd: string | undefined, reserv
   const mirror = /(?:^|\s)\/mir\b|\b(?:cp|rsync)\s+(?:-\S+\s+)*\.\/?(?=\s)|\bCopy-Item\s+(?:-Path\s+)?\.[\\/]?\*?(?=\s)/i.test(command)
   if (temp && copy && (mirror || cache || build)) return 'copy'
   if (blocked && (copy || cache) && (temp || build)) return 'copy'
-  if (!reserve || !(build || copy || cache)) return
+  const download = /\b(curl|wget|Invoke-WebRequest|Start-BitsTransfer|DownloadFile|urlretrieve)\b|--user-data-dir/i.test(command)
+  if (!reserve || !(build || copy || cache || download)) return
   const volumes = new Set<string>()
   if (cwd) volumes.add(cwd)
-  if (temp || build) volumes.add(tmpdir())
+  if (temp || build || download) volumes.add(tmpdir())
   for (const volume of volumes) {
     const free = await available(volume)
     if (free !== undefined && free < reserve) return 'space'
@@ -95,13 +96,20 @@ export async function preflight(command: string, cwd: string | undefined, reserv
 }
 
 /** Never act on a model-provided path. Match declarations only within the same member. */
-export function tempReminder(messages: readonly { channel: string; agent: string; text: string }[]): string {
+export function tempReminder(messages: readonly { channel: string; agent: string; text: string; temp?: import('./shared/protocol.ts').TempEntry }[]): string {
   const pending = new Map<string, string>()
   for (const message of messages) {
     if (message.channel !== 'swarm-temp') continue
+    if (message.temp) {
+      const { id, action } = message.temp
+      if (action === 'clean' || action === 'retain') pending.delete(id)
+      else pending.set(id, message.agent)
+      continue
+    }
     const record = /^(创建|清理)\s+([^\r\n]+)$/.exec(message.text)
     if (!record) continue
-    const key = JSON.stringify([message.agent, record[2]!.trim()])
+    const path = record[2]!.trim().replace(/（[^）]*）$/, '').replace(/[\\/]+$/, '')
+    const key = JSON.stringify([message.agent, /^[a-z]:/i.test(path) ? path.replaceAll('\\', '/').toLowerCase() : path])
     if (record[1] === '创建') pending.set(key, message.agent)
     else pending.delete(key)
   }

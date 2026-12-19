@@ -6,4 +6,4 @@
 import { type ReactNode } from 'react';
 import type { MembersViewProps } from '../view-types.ts';
 /** Members and their lifecycle groups. */
-export declare function MembersView({ members, viewer, t, locale, now, focusMember, onOpenMember, onOpenMemberAside, }: MembersViewProps): ReactNode;
+export declare function MembersView({ members, control, viewer, t, locale, now, focusMember, onOpenMember, onOpenMemberAside, }: MembersViewProps): ReactNode;

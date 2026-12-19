@@ -92,6 +92,8 @@ export function BoardView({
   core, state, store, messages, windowStart, head, t, locale, now, sessionId,
 }: BoardViewProps): ReactNode {
   const { members, channels } = core
+  const [kind, setKind] = useState('')
+  const zh = locale.startsWith('zh')
   const cursorKey = humanCursorKey(core.swarmId, sessionId)
   const scrollerRef = useRef<HTMLDivElement>(null)
   const pendingEarlier = useRef<number | null>(null)
@@ -140,6 +142,7 @@ export function BoardView({
     setHumanSeq(stored ?? core.head)
     setFollow(true)
     setQuery('')
+    setKind('')
     setChannel('all')
     setAgent('all')
     setSearchInfo(undefined)
@@ -162,14 +165,14 @@ export function BoardView({
       ...agent === 'all' ? {} : { agent },
       search: query,
     }
-    return messages.filter(message => matchesFeedFilter(message, options))
-  }, [messages, channel, agent, query])
+    return messages.filter(message => (!kind || (message.intent ?? message.kind) === kind) && matchesFeedFilter(message, options))
+  }, [messages, channel, agent, query, kind])
 
-  const entries = useMemo(() => buildFeed(messages, {
+  const entries = useMemo(() => buildFeed(filteredMessages, {
     ...channel === 'all' ? {} : { channel },
     ...agent === 'all' ? {} : { agent },
     search: query,
-  }), [messages, channel, agent, query])
+  }), [filteredMessages, channel, agent, query])
   const displayMessages = useMemo(() => feedMessages(entries), [entries])
   const firstUnread = useMemo(() => firstUnreadSeq(displayMessages, humanSeq), [displayMessages, humanSeq])
   const unreadCount = useMemo(() => messages.filter(message => message.seq > humanSeq).length, [messages, humanSeq])
@@ -256,6 +259,7 @@ export function BoardView({
   const jumpToSeq = async (seq: number): Promise<void> => {
     if (!Number.isFinite(seq) || seq <= 0) return
     setQuery('')
+    setKind('')
     setChannel('all')
     setAgent('all')
     setFollow(false)
@@ -290,11 +294,12 @@ export function BoardView({
 
   const clearFilters = (): void => {
     setQuery('')
+    setKind('')
     setChannel('all')
     setAgent('all')
   }
 
-  const hasFilter = query.trim() !== '' || channel !== 'all' || agent !== 'all'
+  const hasFilter = kind !== '' || query.trim() !== '' || channel !== 'all' || agent !== 'all'
   const showChannels = allChannels.length > 1
 
   let lastDay = ''
@@ -404,6 +409,12 @@ export function BoardView({
             <span className={css.followDot} aria-hidden="true" />
             {follow ? t('board.following') : t('board.paused')}
           </button>
+        </div>
+        <div className={css.chipRow}>
+          <select className={css.chip} aria-label={zh ? '消息类型' : 'Message type'} value={kind} onChange={e => setKind(e.target.value)}>
+            <option value="">{zh ? '全部类型' : 'All types'}</option>
+            {Object.keys(intentLabels).map(value => <option key={value} value={value}>{zh ? intentLabels[value] : value}</option>)}
+          </select>
         </div>
         {showChannels && (
           <div className={css.chipRow} role="group" aria-label={t('board.channels')}>
@@ -521,6 +532,10 @@ export function BoardView({
   )
 }
 
+const intentLabels: Record<string,string> = {
+  progress: '进度', ack: '回执', finding: '发现', milestone: '里程碑', coordination: '协调', blocker: '阻塞',
+  decision: '决策', critical: '告警', control: '控制', post: '普通', result: '结果', system: '系统',
+}
 interface MessageRowProps {
   readonly message: SwarmMessage
   readonly index: number
@@ -534,10 +549,19 @@ interface MessageRowProps {
   readonly onJumpSeq: (seq: number) => void
 }
 
+function deliveryState(message: SwarmMessage, member: SwarmMember | undefined, zh: boolean) {
+  if (member?.confirmedSeq === message.seq) return zh ? '已确认' : 'Confirmed'
+  if (member && member.lastReadSeq >= message.seq) return zh ? '已读' : 'Read'
+  if (member?.deliveredSeq === message.seq) return zh ? '已送达' : 'Delivered'
+  return zh ? '已入板' : 'Posted'
+}
+
 function MessageRow({
   message, index, t, locale, members, memberNames, firstUnread, highlightSeq, query, onJumpSeq,
 }: MessageRowProps): ReactNode {
+  const zh = locale.startsWith('zh')
   const names = collapseRecipients(message.to, members)
+  const body = <RichText text={message.text} memberNames={memberNames} highlight={query} onJumpSeq={onJumpSeq} />
   const classes = [
     css.message,
     highlightSeq === message.seq ? css.messageTarget : '',
@@ -556,12 +580,15 @@ function MessageRow({
         data-message-kind={message.kind}
       >
         <div className={css.messageMeta}>
+          {message.intent && <span className={css.resultTag}>{zh ? intentLabels[message.intent] : message.intent}</span>}
+          {message.temp && <span className={css.resultTag}>{message.temp.id} · {message.temp.action}</span>}
+          {message.truncated && <span>{zh ? '已截断 · 完整结果见成员会话' : 'Truncated · See member session'}</span>}
           {message.kind === 'result' && <span className={css.resultTag}>{t('status.done')}</span>}
           {(names.length > 0 || message.broadcast) && (
             <span className={css.recipients}>
               <span aria-hidden="true">→</span>
               {names.map(name => (
-                <span key={name} className={css.recipient}>@{name}</span>
+                <span key={name} className={css.recipient}>@{name} {deliveryState(message, members.find(m => m.name === name), zh)}</span>
               ))}
               {message.broadcast && <span className={css.recipientBroadcast}>@all</span>}
             </span>
@@ -582,12 +609,8 @@ function MessageRow({
             {formatClock(message.time)}
           </span>
         </div>
-        <RichText
-          text={message.text}
-          memberNames={memberNames}
-          highlight={query}
-          onJumpSeq={onJumpSeq}
-        />
+        {message.intent === 'ack' && !query && highlightSeq !== message.seq
+          ? <details><summary>{zh ? '查看回执' : 'Show acknowledgement'}</summary>{body}</details> : body}
       </div>
     </>
   )

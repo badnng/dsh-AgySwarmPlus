@@ -29,6 +29,7 @@ export interface SwarmViewBase extends SwarmViewActions {
 }
 
 export interface MembersViewProps extends SwarmViewBase {
+  readonly control?: (member: string, action: string, instructions?: string) => Promise<void>
   readonly members: readonly SwarmMember[]
   readonly viewer: SwarmViewer
   readonly rootSessionId: string

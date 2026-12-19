@@ -15,7 +15,7 @@
  * a newline is inserted before the next append so existing bytes survive.
  */
 import type { SwarmResultItem } from './shared/protocol.ts';
-import { type SwarmModelRoute, type SwarmDebugEvent, type SwarmGraphMessage, type SwarmMember, type SwarmMemberStatus, type SwarmMessage, type SwarmMessageKind, type SwarmPlan, type SwarmRunStatus, type SwarmScreenshot } from './shared/protocol.ts';
+import { type SwarmModelRoute, type SwarmDebugEvent, type SwarmGraphMessage, type SwarmMember, type SwarmMemberStatus, type SwarmMessage, type SwarmMessageKind, type TeamOptions, type SwarmRoleRoutes, type SwarmUsage, type SwarmPlan, type SwarmRunStatus, type SwarmScreenshot } from './shared/protocol.ts';
 import { type ScreenshotExtension } from './paths.ts';
 import type { ResolvedSwarmConfig } from './config.ts';
 /** Logger subset the store needs; Cordis' `ctx.logger` satisfies it. */
@@ -39,8 +39,14 @@ export interface SessionIndexEntry extends SwarmLocation {
 /** Persisted member row; `unread` is derived from the board at read time. */
 export type SwarmMemberRecord = Omit<SwarmMember, 'unread'>;
 /** Contents of `meta.json`. `rootCwd` stays on disk only; never sent to the browser. */
+export type TeamConfig = Omit<TeamOptions, 'presets'> & {
+    preset?: string;
+    roles?: SwarmRoleRoutes;
+};
 export interface SwarmMetaFile {
+    team?: TeamConfig;
     finalReview?: string;
+    reviewRestartSeq?: number;
     /** Board posts that were also the author's final answer, stored only once. */
     resultPostSeqs?: number[];
     delegation?: {
@@ -86,6 +92,7 @@ export type SwarmResolution = {
 };
 /** Input for {@link SwarmStore.createSwarm}. */
 export interface CreateSwarmInput {
+    readonly team?: TeamConfig;
     readonly delegation?: SwarmMetaFile['delegation'];
     readonly rootSessionId: string;
     readonly rootCwd?: string | undefined;
@@ -109,6 +116,12 @@ export interface SwarmStoreOptions {
 }
 /** Patch accepted by {@link SwarmTx.updateMember}. */
 export interface MemberPatch {
+    usage?: SwarmUsage;
+    paused?: boolean;
+    notifyOnFinish?: boolean;
+    controlSeq?: number;
+    confirmedSeq?: number;
+    deliveredSeq?: number;
     sessionId?: string;
     model?: string;
     role?: string;
@@ -123,6 +136,9 @@ export interface MemberPatch {
 }
 /** Message input for {@link SwarmTx.appendMessage} (seq/time assigned by the store). */
 export interface AppendMessageInput {
+    intent?: SwarmMessage['intent'];
+    temp?: SwarmMessage['temp'];
+    truncated?: boolean;
     agent: string;
     to: readonly string[];
     broadcast: boolean;
