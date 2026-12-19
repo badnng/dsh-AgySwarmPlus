@@ -452,30 +452,30 @@ export declare class SwarmService {
     private launchWorker;
     private checkDispatchScope;
     start(input: StartSwarmInput, exec: ToolExecLike): Promise<SwarmStartResult>;
-    controlFromWeb(rootId: string, swarmId: string, input: ControlInput): Promise<{
+    controlFromWeb(rootId: string, swarmId: string, input: ControlInput): Promise<SwarmPostResult | {
         ok: boolean;
         retryOf: string;
         previousSessionId: string | undefined;
         reference: string;
         worker: SwarmWorkerOutcome;
-    } | SwarmPostResult | {
+    } | {
         ok: boolean;
         member: string;
         action: string;
     }>;
-    control(input: ControlInput, exec: ToolExecLike, expectedId?: string): Promise<{
+    control(input: ControlInput, exec: ToolExecLike, expectedId?: string): Promise<SwarmPostResult | {
         ok: boolean;
         retryOf: string;
         previousSessionId: string | undefined;
         reference: string;
         worker: SwarmWorkerOutcome;
-    } | SwarmPostResult | {
+    } | {
         ok: boolean;
         member: string;
         action: string;
     }>;
     /** `swarm_post`: append one message to the board as the calling member. */
-    post(input: PostSwarmInput, exec: ToolExecLike): Promise<SwarmPostResult>;
+    post(input: PostSwarmInput, exec: ToolExecLike, restartSwarmId?: string): Promise<SwarmPostResult>;
     private readonly pendingNotices;
     private queueNotice;
     /** Restore the same continuable session, even after DSH released its Agent. */

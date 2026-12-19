@@ -134,6 +134,8 @@ export declare const en: {
     readonly 'board.systemStopped': "Swarm stopped";
     readonly 'board.copyMessage': "Copy message";
     readonly 'members.tab': "Members";
+    readonly 'members.reopenReview': "Reopen review";
+    readonly 'members.reworkPrompt': "Describe what to revise and how to verify it";
     readonly 'members.search': "Search members";
     readonly 'members.coordinator': "Coordinator";
     readonly 'members.working': "Working";

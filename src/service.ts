@@ -142,11 +142,18 @@ function supervisorBriefing(title: string, goal: string, workers: readonly Valid
     '目标：' + title + '。' + goal,
     '你负责分解任务，先调用 swarm_models 了解 Hive，再亲自调用 swarm_start，传 title、goal、workers（每人明确 name、role、task，默认省略 model）。按实际任务选择 researcher、implementer、verifier、reviewer、scribe 或 general。不得把自己列入 workers。避用规则由后端继承。下列分工如有仅供参考：',
     ...workers.map(w => w.name + ' (' + w.role + ')：' + w.task),
-    '使用 swarm_read 接收成员汇报和负责人指令，已含成员状态。派工禁止要求成员手动汇报完工。仅下游依赖就绪需提前派工时设 notifyOnFinish=true。用 swarm_control 管理暂停、恢复、改派与停止。未确认旧成员停写前不得让接手者写相同路径。仅当需要负责人决策时向 lead 发消息，指定 intent=decision 或 critical，禁止发送进度和回执。尚未派工时不要等待。禁止直接调用原生子代理、另建团队、切换模型或标记团队完成。',
+    '使用 swarm_read 接收成员汇报和负责人指令，已含成员状态。派工禁止要求成员手动汇报完工。仅下游依赖就绪需提前派工时设 notifyOnFinish=true。用 swarm_control 管理暂停、恢复、改派与停止。未确认旧成员停写前不得让接手者写相同路径。复用已完成成员用 swarm_control continue，resume 仅恢复暂停成员，不要用原生 send_message 绕开控制。仅当需要负责人决策时向 lead 发消息，指定 intent=decision 或 critical，禁止发送进度和回执。尚未派工时不要等待。禁止直接调用原生子代理、另建团队、切换模型或标记团队完成。',
     '已派工且还有成员执行时，若没有独立工作，只回复【待命】结束本轮。不要调用 swarm_wait 或轮询。定向消息或全员结束会唤醒你，届时用 swarm_read 读取并处理。待命不代表初审完成。',
     '全员结束后读取剩余回报，独立核查实际文件、测试及验收标准。不能仅复述下级自报。未完成项和失败项明确列出，提出返工建议。',
     '初审完成后在最终回复中提交初审报告，包含结论、逐项证据、风险、未通过项及待决策事项。报告将自动送交 lead 终审，不直接给用户下结论。',
   ].join('\n')
+}
+
+function restartReview(tx: SwarmTx, manager: SwarmMemberRecord) {
+  // Keep the previous report in history, but never let it approve revised work.
+  tx.state.meta.reviewRestartSeq = tx.state.meta.head
+  tx.updateMember(manager.name, { status: 'working', error: null, lastActiveAt: tx.now })
+  tx.addEvent('review-resumed', 'swarm-leader resumed')
 }
 
 function messagesAlreadyEscalated(state: Readonly<SwarmState>) {
@@ -772,6 +779,7 @@ interface ChildTarget {
   readonly location: SwarmLocation
   readonly memberName: string
   managedParent?: string
+  runId?: string
   endSeen?: boolean
   lastWakeSeq?: number
 }
@@ -1084,9 +1092,12 @@ export class SwarmService {
   private async requireSupervisor(caller: CallerInfo, exec: ToolExecLike, action: string) {
     const current = await this.store.resolveRoot(caller.rootSessionId)
     const manager = current && supervisorOf(current.state.members)
-    if (!current || !manager || !exec.agent || manager.sessionId !== exec.agent.id ||
-      isTerminalMemberStatus(manager.status) || current.state.meta.status !== 'active') {
+    if (!current || !manager || !exec.agent || manager.sessionId !== exec.agent.id) {
       throw new SwarmToolError('forbidden', action + ' 只能由 lead 或当前团队的 swarm-leader 调用。')
+    }
+    if (current.state.meta.status !== 'active') throw new SwarmToolError('conflict', '团队已结束，不能继续派工。')
+    if (isTerminalMemberStatus(manager.status)) {
+      throw new SwarmToolError('conflict', '负责人当前状态为 ' + manager.status + '，请由 lead 调用 swarm_control 对 swarm-leader 执行 continue 并说明返工要求。')
     }
     return current
   }
@@ -1768,8 +1779,17 @@ export class SwarmService {
     const worker = state.members.find(m => m.name === name)
     const id = worker?.sessionId
     const boss = supervisorOf(state.members)
-    if (!worker || !id || worker.isCoordinator || worker === boss || expectedId !== undefined && location.swarmId !== expectedId
-      || state.meta.status !== 'active' || boss && isTerminalMemberStatus(boss.status)) {
+    if (expectedId !== undefined && location.swarmId !== expectedId) throw new SwarmToolError('conflict', '团队已变化，请刷新。')
+    if (worker && worker === boss && action === 'continue') {
+      this.requireLead(caller, 'swarm_control 继续初审')
+      if (!instructions) throw new SwarmToolError('invalid-argument', '请填写返工要求')
+      await this.post({ to: SUPERVISOR, intent: 'control', text: instructions }, exec, location.swarmId)
+      return { ok: true, member: name, action }
+    }
+    if (boss && isTerminalMemberStatus(boss.status) && state.meta.status === 'active') {
+      throw new SwarmToolError('conflict', '初审已结束。请先由 lead 对 swarm-leader 执行 continue 并说明返工要求。')
+    }
+    if (!worker || !id || worker.isCoordinator || worker === boss || state.meta.status !== 'active') {
       throw new SwarmToolError('conflict', '仅可管理当前活动团队的执行成员')
     }
     if (this.stopping.has(id)) throw new SwarmToolError('conflict', '成员正在停止，请等待退出')
@@ -1836,9 +1856,10 @@ export class SwarmService {
   }
 
   /** `swarm_post`: append one message to the board as the calling member. */
-  async post(input: PostSwarmInput, exec: ToolExecLike): Promise<SwarmPostResult> {
+  async post(input: PostSwarmInput, exec: ToolExecLike, restartSwarmId?: string): Promise<SwarmPostResult> {
     const caller = this.resolveCaller(exec.agent)
     const current = await this.requireCurrentSwarm(caller.rootSessionId)
+    if (restartSwarmId !== undefined && current.location.swarmId !== restartSwarmId) throw new SwarmToolError('conflict', '团队已变化，请刷新。')
     const members = await this.store.inspect(current.location, state => [...state.members])
     const member = members.find(item => caller.isRoot ? item.isCoordinator : item.sessionId === exec.agent?.id)
     if (member === undefined) {
@@ -1900,7 +1921,20 @@ export class SwarmService {
         `未知收件人：${resolved.unknown.join('、')}；当前成员：${members.map(item => item.name).join('、')}。可用 all 或 @all 广播。`,
       )
     }
+    let restartId: string | undefined
     const result = await this.store.transact(current.location, (tx) => {
+      const supervisor = supervisorOf(tx.state.members)
+      const rework = caller.isRoot && !resolved.broadcast && resolved.to.includes(SUPERVISOR)
+        && (intent === 'decision' || intent === 'control') && tx.state.meta.status === 'active'
+        && supervisor && (supervisor.status === 'done' || supervisor.status === 'failed')
+      if (restartSwarmId !== undefined && !rework) {
+        throw new SwarmToolError('conflict', '仅可在活动团队中重新启动已完成初审或初审失败的负责人。')
+      }
+      if (rework && supervisor) {
+        if (!supervisor.sessionId || !this.host.subagents.sendMessage) throw new SwarmToolError('context', '宿主无法恢复初审会话。')
+        restartId = supervisor.sessionId
+        restartReview(tx, supervisor)
+      }
       const currentMember = findMemberRecord(tx.state.members, undefined, member.name)
       if (currentMember === undefined) {
         throw new SwarmToolError('forbidden', `成员「${member.name}」已不在当前 swarm 中`)
@@ -1939,7 +1973,24 @@ export class SwarmService {
     if (current.state.meta.status === 'active' && shouldNotify(intent, channel, team?.communication)) {
       const notice = '#' + result.seq + ' ' + (intent ?? 'message') + ' · ' + member.name + '：' + text.slice(0, 180)
       const delay = team?.communication !== 'realtime' && intent && ['milestone','coordination'].includes(intent) ? team?.mergeSeconds ?? 15 : 0
-      if (manager && member !== manager && result.to.includes(SUPERVISOR)) {
+      if (restartId) {
+        const target: ChildTarget = { location: current.location, memberName: SUPERVISOR, managedParent: caller.rootSessionId,
+          lastWakeSeq: result.seq }
+        this.childSessions.set(restartId, target)
+        try {
+          await this.host.subagents.sendMessage!(caller.root, restartId, [{
+            type: 'text', text: 'lead 要求返工，旧初审已失效。请用 swarm_read 读取 #' + result.seq +
+              '，按需用 swarm_control continue 复用执行成员。返工后重新核查并提交初审报告。',
+          }], { signal: AbortSignal.any([exec.signal, this.shutdown.signal]) })
+          this.recordUsage(restartId, undefined, true, result.seq)
+        } catch (error) {
+          if (this.childSessions.get(restartId) === target) {
+            await this.finalizeMember({ location: current.location, sessionId: restartId, memberName: SUPERVISOR,
+              stopReason: 'error', output: [], diagnostic: errorMessage(error) })
+          }
+          throw new SwarmToolError('conflict', '负责人唤醒失败，返工要求已保存在看板。请检查并发名额后重试。')
+        }
+      } else if (manager && member !== manager && result.to.includes(SUPERVISOR)) {
         await this.queueNotice(current.location, SUPERVISOR, result.seq, notice, delay)
       }
       if (member === manager && result.to.includes(COORDINATOR_NAME)) {
@@ -2458,7 +2509,7 @@ export class SwarmService {
       this.log('warn', `dsh-agyswarmplus: failed to finalize member ${input.memberName ?? input.sessionId ?? '?'}: ${errorMessage(error)}`)
       return false
     }
-    if (!parked && input.sessionId !== undefined) this.childSessions.delete(input.sessionId)
+    if (applied && !parked && input.sessionId !== undefined) this.childSessions.delete(input.sessionId)
     return applied
   }
 
@@ -2467,6 +2518,7 @@ export class SwarmService {
     try {
       if (this.disposed || info === undefined || info === null || typeof info.id !== 'string' || info.id.length === 0) return
       const known = this.childSessions.get(info.id)
+      if (known?.runId && info.runId && known.runId !== info.runId) return
       if (known) known.endSeen = true
       const target = known ?? await this.resolveChildTarget(info.id)
       if (target === undefined) return
@@ -2494,13 +2546,20 @@ export class SwarmService {
       await this.store.transact(target.location, (tx) => {
         const member = findMemberRecord(tx.state.members, info.id, target.memberName)
         if (!member || tx.state.meta.status !== 'active') return
-        const recovered = member.name === SUPERVISOR && member.status === 'failed' && member.sessionId === info.id
-        if (isTerminalMemberStatus(member.status) && !recovered) return
-        if (recovered) {
-          tx.updateMember(member.name, { error: null })
-          tx.state.meta.reviewRestartSeq = tx.state.meta.head
-          tx.addEvent('review-resumed', 'swarm-leader resumed')
+        const manager = supervisorOf(tx.state.members)
+        const parent = member === manager ? target.location.rootSessionId : manager?.sessionId
+        if (parent && info.parentSessionId && info.parentSessionId !== parent) return
+        if (isTerminalMemberStatus(member.status)) {
+          if (member.sessionId !== info.id) return
+          if (member === manager && (member.status === 'done' || member.status === 'failed')) {
+            restartReview(tx, member)
+          } else if (member.status === 'done' && manager && !isTerminalMemberStatus(manager.status)
+            && info.runId && info.parentSessionId === manager.sessionId && manager.sessionId) {
+            // Native DSH follow-ups can reactivate an existing worker independently of swarm_control.
+            tx.updateMember(member.name, { status: 'working', lastActiveAt: tx.now })
+          } else return
         }
+        target.runId = info.runId
         if (!target.managedParent && this.host.subagents.sendMessage) {
           target.managedParent = member.name === SUPERVISOR ? target.location.rootSessionId : supervisorOf(tx.state.members)?.sessionId
         }

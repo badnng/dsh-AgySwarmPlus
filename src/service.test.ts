@@ -1863,6 +1863,94 @@ describe('independent swarm-leader', () => {
     expect(steer.mock.calls[0]![0].content[0].text).toContain('已提交初审')
   })
 
+  async function reviewedTeam() {
+    const send = vi.fn().mockResolvedValue('ok')
+    const ctx = await delegate(send)
+    const { h, boss, id } = ctx
+    const steer = vi.fn()
+    Object.assign(h.host.root, { steer })
+    await h.service.start({ title: 'Test', goal: 'Run', workers: [WORKERS[0]!] }, boss)
+    const worker = activationChild(h, 'worker-a')
+    const finish = (id: string, text: string, runId?: string) => h.service.handleSubagentEnd({
+      id, runId, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text }],
+    })
+    await finish(worker, 'done')
+    await h.service.read({}, boss)
+    await finish(id, 'first review', 'first')
+    send.mockClear()
+    steer.mockClear()
+    return { ...ctx, worker, send, steer, finish }
+  }
+
+  it('lets lead request rework after initial review, then accepts only a fresh review', async () => {
+    const { h, id, boss, worker, send, finish, steer } = await reviewedTeam()
+    const rework = { member: 'swarm-leader', action: 'continue', instructions: 'correct the implementation' }
+    await expect(h.service.control(rework, h.workerExec(worker))).rejects.toMatchObject({ code: 'forbidden' })
+    await h.service.control(rework, h.leadExec)
+    expect(send).toHaveBeenCalledExactlyOnceWith(h.host.root, id, expect.any(Array), expect.any(Object))
+    await expect(h.service.update({ status: 'completed' }, h.leadExec)).rejects.toThrow()
+    await h.service.handleSubagentStart({ id, parentSessionId: h.host.root.id, runId: 'second' })
+    await finish(id, 'late first end', 'first')
+    expect((await h.service.read({}, boss)).messages.at(-1)?.text).toContain('correct the implementation')
+    await h.service.control({ ...rework, member: 'worker-a' }, boss)
+    await finish(id, '【待命】', 'second')
+    await finish(worker, 'revised')
+    await h.service.handleSubagentStart({ id, parentSessionId: h.host.root.id, runId: 'third' })
+    await finish(id, 'second review', 'third')
+    expect(steer).toHaveBeenCalledOnce()
+    expect((await h.service.update({ status: 'completed' }, h.leadExec)).status).toBe('completed')
+    await expect(h.service.control(rework, h.leadExec)).rejects.toThrow()
+    await h.service.handleSubagentStart({ id, parentSessionId: h.host.root.id, runId: 'fourth' })
+    expect(h.service.isLiveMember(id)).toBe(false)
+  })
+
+  it('reconnects an active team on a native DSH supervisor restart, never on status alone', async () => {
+    const { h, id, boss, worker } = await reviewedTeam()
+    const request = { member: 'worker-a', action: 'continue', instructions: 'correct the implementation' }
+    await h.service.handleAgentStatus(id, 'running')
+    await h.service.handleSubagentStart({ id, parentSessionId: 'other', runId: 'wrong-parent' })
+    await expect(h.service.control(request, boss)).rejects.toThrow()
+    await h.service.handleSubagentStart({ id, parentSessionId: h.host.root.id, runId: 'return' })
+    expect(h.service.isLiveMember(id)).toBe(true)
+    await expect(h.service.control(request, boss)).resolves.toMatchObject({ ok: true })
+    await expect(h.service.control(request, h.workerExec(worker))).rejects.toMatchObject({ code: 'forbidden' })
+  })
+
+  it('rejects rework after stop and ignores further native activations', async () => {
+    const { h, id, send } = await reviewedTeam()
+    await h.service.stop({}, h.leadExec)
+    await expect(h.service.control({ member: 'swarm-leader', action: 'continue', instructions: 'redo' }, h.leadExec)).rejects.toThrow()
+    await h.service.handleSubagentStart({ id, parentSessionId: h.host.root.id, runId: 'closed' })
+    expect(h.service.isLiveMember(id)).toBe(false)
+    expect(ready(await snapshot(h)).status).toBe('stopped')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('tracks a native worker restart under the original supervisor and records its revised result', async () => {
+    const { h, id, worker, finish, boss } = await reviewedTeam()
+    await h.service.handleSubagentStart({ id, parentSessionId: h.host.root.id, runId: 'rework' })
+    await h.service.handleSubagentStart({ id: worker, parentSessionId: id, runId: 'revise' })
+    expect(h.service.isLiveMember(worker)).toBe(true)
+    await finish(worker, 'updated result', 'revise')
+    const messages = (await h.service.read({}, boss)).messages
+    expect(messages.some(m => m.text === 'updated result' && m.kind === 'result')).toBe(true)
+  })
+
+  it('only reopens for directed lead decisions, and allows retry after delivery fails', async () => {
+    const { h, id, boss, send, worker } = await reviewedTeam()
+    const decision = { intent: 'decision', to: 'swarm-leader', text: 'please redo' }
+    await h.service.post({ ...decision, intent: 'ack' }, h.leadExec)
+    await h.service.post(decision, h.workerExec(worker))
+    expect(send).not.toHaveBeenCalled()
+    send.mockRejectedValueOnce(new Error('capacity'))
+    await expect(h.service.post(decision, h.leadExec)).rejects.toThrow('唤醒')
+    expect(h.service.isLiveMember(id)).toBe(false)
+    await expect(h.service.update({ status: 'completed' }, h.leadExec)).rejects.toThrow()
+    await h.service.post(decision, h.leadExec)
+    expect(send).toHaveBeenCalledTimes(2)
+    await expect(h.service.control({ member: 'worker-a', action: 'continue', instructions: 'redo' }, boss)).resolves.toMatchObject({ ok: true })
+  })
+
   it('prevents a supervisor with a stale permission scope from spawning another batch', async () => {
     const { h, boss, id } = await delegate()
     Object.assign(boss.agent, { session: { id } })

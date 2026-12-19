@@ -75,7 +75,7 @@ function MemberRow({
     if (!control || busy) return
     if (action === 'stop' && !window.confirm((zh ? '停止执行成员 ' : 'Stop worker ') + member.name + '?')) return
     const instructions = ['continue','redirect','handoff'].includes(action)
-      ? window.prompt(zh ? '填写本次任务要求和写入范围' : 'Enter task instructions and write scope')?.trim() : undefined
+      ? window.prompt(member.name === 'swarm-leader' ? t('members.reworkPrompt') : zh ? '填写本次任务要求和写入范围' : 'Enter task instructions and write scope')?.trim() : undefined
     if (['continue','redirect','handoff'].includes(action) && !instructions) return
     if (action === 'handoff' && !window.confirm(zh ? '将引用原会话，中断当前成员并启动同模型新会话接手。继续吗？' : 'Reference and interrupt this worker, then launch a replacement on the same model?')) return
     setBusy(true)
@@ -135,9 +135,10 @@ function MemberRow({
           {' · '}{member.usage.steps}{zh ? ' 步' : ' steps'} · {member.usage.wakes}{zh ? ' 次通知' : ' notices'}
           {member.usage.credits !== undefined && ' · ' + member.usage.credits.toFixed(2) + ' credits'}
         </div>}
-        {control && !isCoordinator && member.name !== 'swarm-leader' && hasSession && (
+        {control && !isCoordinator && hasSession && (
           <div className={css.controls}>
-            {(member.status === 'done' ? [['continue', zh ? '继续任务' : 'Continue']] :
+            {(member.name === 'swarm-leader' ? [['continue', t('members.reopenReview')]] :
+              member.status === 'done' ? [['continue', zh ? '继续任务' : 'Continue']] :
               ['working','waiting'].includes(member.status) ? [
                 member.paused ? ['resume', zh ? '恢复' : 'Resume'] : ['pause', zh ? '暂停' : 'Pause'],
                 ['redirect', zh ? '调整要求' : 'Redirect'],
@@ -294,11 +295,18 @@ export function MembersView({
     scrolledFocusRef.current = focusMember
   }, [focusMember, members, query, showOther])
 
+  const supervisor = members.find(m => m.name === 'swarm-leader' && m.role === 'swarm-leader')
+  const canManage = (member: SwarmMember) => {
+    if (viewer.kind !== 'root' || member.isCoordinator) return false
+    if (member === supervisor) return member.status === 'done' || member.status === 'failed'
+    return !supervisor || ['working', 'waiting'].includes(supervisor.status)
+  }
+
   const renderRow = (member: SwarmMember, isCoordinator: boolean): ReactNode => (
     <MemberRow
       key={member.id}
       member={member}
-      control={control}
+      control={canManage(member) ? control : undefined}
       isCoordinator={isCoordinator}
       isYou={isYou(member, isCoordinator)}
       isFocused={focusMember === member.name}

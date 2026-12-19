@@ -1,12 +1,12 @@
 # dsh-AgySwarmPlus
 
-发布包名为 `dsh-agyswarmplus`，当前版本为 [0.1.2](https://github.com/badnng/dsh-AgySwarmPlus/releases/tag/v0.1.2)。已安装旧包 `dsh-swarm` 时，请勿在同一 profile 同时启用两个版本，以免命令和工具冲突。
+发布包名为 `dsh-agyswarmplus`，当前版本为 [0.1.3](https://github.com/badnng/dsh-AgySwarmPlus/releases/tag/v0.1.3)。已安装旧包 `dsh-swarm` 时，请勿在同一 profile 同时启用两个版本，以免命令和工具冲突。
 
 在 DeepSeek Harness 的 Web 会话中组织多名子智能体协作。当前会话负责交办和终审，独立的 `swarm-leader` 拆分任务、选择角色、启动成员并初审。右侧 Hive 面板展示任务、消息、成员和协作关系。
 
 ![DSH Web 中的 Swarm 会话、协作关系和团队负责人](docs/cover.png)
 
-[安装](#安装) · [团队预设模板](#团队预设模板) · [通知与成员管理](#通知与成员管理) · [完整更新说明](https://github.com/badnng/dsh-agyswarmplus/releases/tag/v0.1.2)
+[安装](#安装) · [团队预设模板](#团队预设模板) · [通知与成员管理](#通知与成员管理) · [完整更新说明](https://github.com/badnng/dsh-agyswarmplus/releases/tag/v0.1.3)
 
 ## 安装
 
@@ -27,7 +27,7 @@ dsh plugin --profile web add github:badnng/dsh-agyswarmplus
 如果当前 npm 源可以访问 [dsh-agyswarmplus](https://www.npmjs.com/package/dsh-agyswarmplus) 的正式版本，可通过 DSH 将插件安装到 Web 配置中。
 
 ```sh
-dsh plugin --profile web add dsh-agyswarmplus@0.1.2
+dsh plugin --profile web add dsh-agyswarmplus@0.1.3
 ```
 
 若提示找不到包或版本，请改用上面的 GitHub 安装方式。
@@ -93,6 +93,12 @@ dsh plugin --profile web add dsh-agyswarmplus@0.1.2
 - 需要调整写入范围时使用「调整要求」。插件在后续受控工具调用前检查最新控制指令的确认状态。已经启动的进程可能继续写入，交接或清理前请核实进程和产物。
 - 「概览」显示团队用量和临时目录登记，「成员」显示分项。用量只包含组队期间收到的宿主事件，缓存读取单列。通知次数不等于模型调用次数，未返回费用的供应商不显示积分。
 - 临时目录偏好会写入任务说明。插件不会更改全局环境变量、自动迁移文件或根据登记记录删除文件。
+
+### 初审后返工
+
+团队仍处于活动状态时，主会话可以在「成员」页点击团队负责人的「重新初审」，填写返工范围与验收要求。也可以直接告诉主会话「让原团队按最新要求返工并重新初审」。插件会恢复原负责人的会话，保留上一份报告供查阅。新初审提交前，上一份报告不能再用于标记完成。
+
+主会话可以调用 `swarm_control`，指定 `member="swarm-leader"`、`action="continue"` 和 `instructions`。在初审结束后向负责人直接发送 `decision` 或 `control` 消息也可启动返工，任选一种方式即可。负责人继续已完成成员的任务时用 `continue`，只有暂停的成员使用 `resume`。已停止或已归档的团队不会因消息自动恢复。
 
 ### 工具调用约定
 

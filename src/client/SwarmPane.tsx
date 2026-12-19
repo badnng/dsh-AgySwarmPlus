@@ -405,8 +405,7 @@ export function SwarmPane({
                 )}
                 {currentTab === 'members' && (
                   <MembersView
-                    control={core.viewer.kind === 'root' && core.status === 'active' && !core.members.some(m =>
-                      m.name === 'swarm-leader' && ['done','failed','stopped'].includes(m.status))
+                    control={core.viewer.kind === 'root' && core.status === 'active'
                       ? (member, action, instructions) => store.control(core.swarmId, member, action, instructions) : undefined}
                     members={core.members}
                     viewer={core.viewer}

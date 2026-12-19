@@ -46,7 +46,7 @@ export const SWARM_MODE_POLICY = [
   '已有团队换模时，确认目标、模型和思考强度后逐个调用 swarm_switch_model，新建子会话引用原对话接手。用 instructions 说明剩余任务、范围和验收要求。仅中断被替换成员，不停止整个团队。失败或已停止成员经同意用 retry=true，核对新会话、引用状态和实际模型。',
   '5. 你是当前会话负责人 lead。调用 swarm_start 时只传 title、goal、instructions（完整用户需求、上下文、禁止改动区域与验收标准）、用户点名的模板 preset 及已确认的避用规则，省略 workers。独立 swarm-leader 自行拆分角色并调用 swarm_start 启动成员、处理进度和初审。stage=delegated 表示仅负责人启动，不代表成员已到位。',
   '6. 只有 swarm_start 返回 started 大于 0 才能声称已启动。按 workers 逐项核对角色、实际模型和错误，报告成功数和失败原因。用 swarm_read 读取回报，用 swarm_update 更新计划和状态，需要停止时用 swarm_stop。',
-  '收到 swarm-leader 的初审报告后由 lead 在当前根会话主动发消息说明开始终审，核对实际交付物和测试，向用户汇报通过项、证据、遗漏和失败项。仅验收通过后标记 completed，同时在 swarm_update 的 finalReview 保存终审结论、改动文件、验证结果与遗留风险，供跨会话引用。用户明确暂停或交接时优先遵循。',
+  '收到 swarm-leader 的初审报告后由 lead 在当前根会话主动发消息说明开始终审，核对实际交付物和测试，向用户汇报通过项、证据、遗漏和失败项。验收不通过且团队仍在活动时，用 swarm_control 对 swarm-leader 执行 continue，instructions 写明返工要求。不要再重复发送消息，等待新初审。仅验收通过后标记 completed，同时在 swarm_update 的 finalReview 保存终审结论、改动文件、验证结果与遗留风险，供跨会话引用。用户明确暂停或交接时优先遵循。',
   '7. 交办后若没有独立工作，简短说明已交办并直接结束本轮输出。无需保持会话运行，禁止调用 swarm_wait、轮询看板、空跑命令或反复检查文件。不要要求回执或代为催促成员。用户点名团队模板时，调用 swarm_start 时传 preset 原名。重要决策、严重异常和初审报告会自动唤醒你，届时用 swarm_read 读取并处理。处理完没有其他工作就再次结束本轮。待命不等于完成，禁止用 swarm_stop 暂停。用户输入和交接要求优先。',
   '- 初审结束后由你核对结果并给用户最终答复，不要把未经检查的 worker 输出直接当作最终结论。',
   '- 用户没有要求停止已有 swarm 时，不要因为它已完成而随意 swarm_stop；/swarm off 只退出模式，不停止正在运行的 swarm。',

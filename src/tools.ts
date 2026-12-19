@@ -293,10 +293,10 @@ export function makeSwarmTools(service: SwarmService): ReturnType<typeof defineT
   })
   const control = defineTool({
     name: 'swarm_control',
-    description: '仅两级负责人管理执行成员。pause 暂停、resume 恢复、stop 中断并等待退出、redirect 改变执行约束、continue 复用已完成成员返工。仅 lead 可用 handoff 将工作交给同模型新会话。换模请用 swarm_switch_model。',
+    description: '仅两级负责人管理执行成员。初审已交付或失败且团队仍 active，lead 可用 member=swarm-leader、action=continue、instructions=返工要求恢复负责人并重新初审。不要重复发帖或调用原生 send_message。pause 暂停、resume 恢复、stop 中断并等待退出、redirect 改变执行约束、continue 复用已完成成员返工。仅 lead 可用 handoff 将工作交给同模型新会话。换模请用 swarm_switch_model。',
     host: 'independent',
     parameters: {
-      member: { type: 'string', required: true, description: '执行成员短名' },
+      member: { type: 'string', required: true, description: '执行成员短名，或 lead 重新初审时指定 swarm-leader' },
       action: { type: 'string', required: true, description: 'pause / resume / stop / redirect / continue / handoff' },
       instructions: { type: 'string', description: 'redirect、continue 必填，说明新约束或返工要求' },
     },

@@ -173,6 +173,16 @@ function rawView(extra: {
 }
 
 describe('MembersView smoke', () => {
+  it('offers review rework on the supervisor alone after initial review', () => {
+    const members = [lead, member('swarm-leader', 'done', { role: 'swarm-leader', sessionId: 'boss' }),
+      member('worker-a', 'done', { sessionId: 'child' })]
+    const html = renderToStaticMarkup(<MembersView members={members} viewer={rootViewer} rootSessionId="root-session"
+      t={t} locale={locale} now={now} control={async () => {}} />)
+    expect(html).toContain('Reopen review')
+    expect(html).not.toContain('>Continue<')
+    expect(membersView({ members })).not.toContain('Reopen review')
+  })
+
   it('renders coordinator first, lifecycle groups, actions, and badges', () => {
     const html = membersView()
     expect(html).toContain('data-members-view')
