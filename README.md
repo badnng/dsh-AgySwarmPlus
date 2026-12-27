@@ -1,16 +1,16 @@
 # dsh-AgySwarmPlus
 
-发布包名为 `dsh-agyswarmplus`，当前版本为 [0.1.3](https://github.com/badnng/dsh-AgySwarmPlus/releases/tag/v0.1.3)。已安装旧包 `dsh-swarm` 时，请勿在同一 profile 同时启用两个版本，以免命令和工具冲突。
+发布包名为 `dsh-agyswarmplus`，当前版本为 [0.1.4](https://github.com/badnng/dsh-AgySwarmPlus/releases/tag/v0.1.4)。已安装旧包 `dsh-swarm` 时，请勿在同一 profile 同时启用两个版本，以免命令和工具冲突。
 
 在 DeepSeek Harness 的 Web 会话中组织多名子智能体协作。当前会话负责交办和终审，独立的 `swarm-leader` 拆分任务、选择角色、启动成员并初审。右侧 Hive 面板展示任务、消息、成员和协作关系。
 
 ![DSH Web 中的 Swarm 会话、协作关系和团队负责人](docs/cover.png)
 
-[安装](#安装) · [团队预设模板](#团队预设模板) · [通知与成员管理](#通知与成员管理) · [完整更新说明](https://github.com/badnng/dsh-agyswarmplus/releases/tag/v0.1.3)
+[安装](#安装) · [团队预设模板](#团队预设模板) · [通知与成员管理](#通知与成员管理) · [完整更新说明](https://github.com/badnng/dsh-agyswarmplus/releases/tag/v0.1.4)
 
 ## 安装
 
-适用于 DSH Web。清单声明的 DSH 版本范围为 `^0.3.0-rc.2`，Node.js 为 `^22.19.0 || >=24.0.0`。需要 DSH 提供子智能体服务和可用的模型。首次使用建议先在独立工作区验证。
+适用于 DSH Web。清单声明的 DSH 版本范围为 `^0.3.0-rc.2 || ^0.4.0-rc.1`（支持 DSH `0.3.0-rc.2` 与 `0.4.0-rc.1`），Node.js 为 `^22.19.0 || >=24.0.0`。需要 DSH 提供子智能体服务和可用的模型。首次使用建议先在独立工作区验证。
 
 以下两种方式任选一种。
 
@@ -27,7 +27,7 @@ dsh plugin --profile web add github:badnng/dsh-agyswarmplus
 如果当前 npm 源可以访问 [dsh-agyswarmplus](https://www.npmjs.com/package/dsh-agyswarmplus) 的正式版本，可通过 DSH 将插件安装到 Web 配置中。
 
 ```sh
-dsh plugin --profile web add dsh-agyswarmplus@0.1.3
+dsh plugin --profile web add dsh-agyswarmplus@0.1.4
 ```
 
 若提示找不到包或版本，请改用上面的 GitHub 安装方式。
